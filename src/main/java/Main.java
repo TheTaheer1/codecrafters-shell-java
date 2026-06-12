@@ -1,6 +1,8 @@
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.InputStreamReader;
+import java.util.ArrayList;
+import java.util.List;
 
 public class Main {
 
@@ -42,7 +44,7 @@ public class Main {
                 }
             } 
             else {
-                System.out.println(command + ": command not found");
+                runExternalCommand(command);
             }
         }
     }
@@ -69,5 +71,33 @@ public class Main {
         }
 
         return null;
+    }
+
+    private static void runExternalCommand(String command) throws Exception {
+        String[] parts = command.trim().split("\\s+");
+
+        if (parts.length == 0 || parts[0].isEmpty()) {
+            return;
+        }
+
+        String programName = parts[0];
+        String executablePath = findExecutable(programName);
+
+        if (executablePath == null) {
+            System.out.println(programName + ": command not found");
+            return;
+        }
+
+        List<String> commandParts = new ArrayList<>();
+
+        for (String part : parts) {
+            commandParts.add(part);
+        }
+
+        ProcessBuilder processBuilder = new ProcessBuilder(commandParts);
+        processBuilder.inheritIO();
+
+        Process process = processBuilder.start();
+        process.waitFor();
     }
 }
