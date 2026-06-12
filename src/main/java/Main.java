@@ -1,12 +1,20 @@
-import java.util.Scanner;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
 
 public class Main {
     public static void main(String[] args) throws Exception {
-        System.out.print("$ ");
+        BufferedReader reader = new BufferedReader(new InputStreamReader(System.in));
 
-        Scanner scanner = new Scanner(System.in);
-        String command = scanner.nextLine();
+        while (true) {
+            System.out.print("$ ");
 
-        System.out.println(command + ": command not found");
+            String command = reader.readLine();
+
+            if (command == null) {
+                break;
+            }
+
+            System.out.println(command + ": command not found");
+        }
     }
 }
