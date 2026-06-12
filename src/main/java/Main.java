@@ -14,7 +14,7 @@ public class Main {
                 break;
             }
 
-            if (command.equals("exit 0")) {
+            if (command.equals("exit") || command.equals("exit 0")) {
                 break;
             }
 
