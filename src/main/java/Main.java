@@ -46,19 +46,32 @@ public class Main {
     }
 
    private static void changeDirectory(String directory) {
-    Path requestedPath = Paths.get(directory);
     Path newDirectory;
 
-    if (requestedPath.isAbsolute()) {
-        newDirectory = requestedPath;
+    // Handle home directory
+    if (directory.equals("~")) {
+        String home = System.getenv("HOME");
+
+        if (home == null || home.isEmpty()) {
+            System.out.println("cd: ~: No such file or directory");
+            return;
+        }
+
+        newDirectory = Paths.get(home);
     } else {
-        newDirectory = currentDirectory.resolve(requestedPath);
+        Path requestedPath = Paths.get(directory);
+
+        if (requestedPath.isAbsolute()) {
+            newDirectory = requestedPath;
+        } else {
+            newDirectory = currentDirectory.resolve(requestedPath);
+        }
     }
 
-    newDirectory = newDirectory.normalize();
+    newDirectory = newDirectory.toAbsolutePath().normalize();
 
     if (Files.isDirectory(newDirectory)) {
-        currentDirectory = newDirectory.toAbsolutePath().normalize();
+        currentDirectory = newDirectory;
     } else {
         System.out.println(
                 "cd: " + directory + ": No such file or directory"
