@@ -45,17 +45,26 @@ public class Main {
         }
     }
 
-    private static void changeDirectory(String directory) {
-        Path newDirectory = Paths.get(directory).normalize();
+   private static void changeDirectory(String directory) {
+    Path requestedPath = Paths.get(directory);
+    Path newDirectory;
 
-        if (Files.isDirectory(newDirectory)) {
-            currentDirectory = newDirectory.toAbsolutePath().normalize();
-        } else {
-            System.out.println(
-                    "cd: " + directory + ": No such file or directory"
-            );
-        }
+    if (requestedPath.isAbsolute()) {
+        newDirectory = requestedPath;
+    } else {
+        newDirectory = currentDirectory.resolve(requestedPath);
     }
+
+    newDirectory = newDirectory.normalize();
+
+    if (Files.isDirectory(newDirectory)) {
+        currentDirectory = newDirectory.toAbsolutePath().normalize();
+    } else {
+        System.out.println(
+                "cd: " + directory + ": No such file or directory"
+        );
+    }
+}
 
     private static void handleType(String cmd) {
         if (isBuiltin(cmd)) {
