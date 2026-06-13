@@ -66,44 +66,72 @@ public class Main {
     for (int i = 0; i < input.length(); i++) {
         char ch = input.charAt(i);
 
-        // Backslash escapes the next character only outside quotes
-        if (ch == '\\' && !insideSingleQuotes && !insideDoubleQuotes) {
-            argumentStarted = true;
+        // Everything is literal inside single quotes
+        if (insideSingleQuotes) {
+            if (ch == '\'') {
+                insideSingleQuotes = false;
+            } else {
+                currentArgument.append(ch);
+            }
 
+            argumentStarted = true;
+            continue;
+        }
+
+        // Special backslash behavior inside double quotes
+        if (insideDoubleQuotes) {
+            if (ch == '"') {
+                insideDoubleQuotes = false;
+                argumentStarted = true;
+            } else if (ch == '\\') {
+                if (i + 1 < input.length()) {
+                    char next = input.charAt(i + 1);
+
+                    // Inside double quotes, only \" and \\ are escaped
+                    if (next == '"' || next == '\\') {
+                        currentArgument.append(next);
+                        i++;
+                    } else {
+                        // For other characters, preserve the backslash
+                        currentArgument.append('\\');
+                    }
+                } else {
+                    currentArgument.append('\\');
+                }
+
+                argumentStarted = true;
+            } else {
+                currentArgument.append(ch);
+                argumentStarted = true;
+            }
+
+            continue;
+        }
+
+        // Outside quotes
+        if (ch == '\'') {
+            insideSingleQuotes = true;
+            argumentStarted = true;
+        } else if (ch == '"') {
+            insideDoubleQuotes = true;
+            argumentStarted = true;
+        } else if (ch == '\\') {
+            // Outside quotes, backslash escapes any next character
             if (i + 1 < input.length()) {
                 currentArgument.append(input.charAt(i + 1));
                 i++;
             } else {
                 currentArgument.append('\\');
             }
-        }
 
-        // Single quote starts/ends a literal section
-        else if (ch == '\'' && !insideDoubleQuotes) {
-            insideSingleQuotes = !insideSingleQuotes;
             argumentStarted = true;
-        }
-
-        // Double quote starts/ends a quoted section
-        else if (ch == '"' && !insideSingleQuotes) {
-            insideDoubleQuotes = !insideDoubleQuotes;
-            argumentStarted = true;
-        }
-
-        // Spaces separate arguments only outside quotes
-        else if (Character.isWhitespace(ch)
-                && !insideSingleQuotes
-                && !insideDoubleQuotes) {
-
+        } else if (Character.isWhitespace(ch)) {
             if (argumentStarted) {
                 arguments.add(currentArgument.toString());
                 currentArgument.setLength(0);
                 argumentStarted = false;
             }
-        }
-
-        // Includes literal backslashes inside single quotes
-        else {
+        } else {
             currentArgument.append(ch);
             argumentStarted = true;
         }
