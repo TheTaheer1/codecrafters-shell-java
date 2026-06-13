@@ -101,35 +101,35 @@ public class Main {
     }
 
     private static void runExternalCommand(String command) throws Exception {
-        String trimmedCommand = command.trim();
+    String trimmedCommand = command.trim();
 
-        if (trimmedCommand.isEmpty()) {
-            return;
-        }
-
-        String[] parts = trimmedCommand.split("\\s+");
-        String programName = parts[0];
-
-        String executablePath = findExecutable(programName);
-
-        if (executablePath == null) {
-            System.out.println(programName + ": command not found");
-            return;
-        }
-
-        List<String> commandParts = new ArrayList<>();
-        commandParts.add(executablePath);
-
-        for (int i = 1; i < parts.length; i++) {
-            commandParts.add(parts[i]);
-        }
-
-        ProcessBuilder processBuilder = new ProcessBuilder(commandParts);
-
-        processBuilder.directory(currentDirectory.toFile());
-        processBuilder.inheritIO();
-
-        Process process = processBuilder.start();
-        process.waitFor();
+    if (trimmedCommand.isEmpty()) {
+        return;
     }
+
+    String[] parts = trimmedCommand.split("\\s+");
+    String programName = parts[0];
+
+    // Check whether the executable exists in PATH
+    String executablePath = findExecutable(programName);
+
+    if (executablePath == null) {
+        System.out.println(programName + ": command not found");
+        return;
+    }
+
+    List<String> commandParts = new ArrayList<>();
+
+    // Keep the original program name as argument #0
+    for (String part : parts) {
+        commandParts.add(part);
+    }
+
+    ProcessBuilder processBuilder = new ProcessBuilder(commandParts);
+    processBuilder.directory(currentDirectory.toFile());
+    processBuilder.inheritIO();
+
+    Process process = processBuilder.start();
+    process.waitFor();
+  }
 }
