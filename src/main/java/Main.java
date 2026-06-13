@@ -55,7 +55,7 @@ public class Main {
         }
     }
 
-   private static List<String> parseCommandLine(String input) {
+  private static List<String> parseCommandLine(String input) {
     List<String> arguments = new ArrayList<>();
     StringBuilder currentArgument = new StringBuilder();
 
@@ -64,29 +64,49 @@ public class Main {
     boolean argumentStarted = false;
 
     for (int i = 0; i < input.length(); i++) {
-        char currentCharacter = input.charAt(i);
+        char ch = input.charAt(i);
 
-        if (currentCharacter == '\'' && !insideDoubleQuotes) {
+        // Backslash escaping outside quotes
+        if (ch == '\\' && !insideSingleQuotes && !insideDoubleQuotes) {
+            argumentStarted = true;
+
+            if (i + 1 < input.length()) {
+                // Add the next character literally and skip it
+                currentArgument.append(input.charAt(i + 1));
+                i++;
+            } else {
+                // Preserve a backslash if it is the final character
+                currentArgument.append('\\');
+            }
+        }
+
+        // Start/end single quotes
+        else if (ch == '\'' && !insideDoubleQuotes) {
             insideSingleQuotes = !insideSingleQuotes;
             argumentStarted = true;
-        } 
-        else if (currentCharacter == '"' && !insideSingleQuotes) {
+        }
+
+        // Start/end double quotes
+        else if (ch == '"' && !insideSingleQuotes) {
             insideDoubleQuotes = !insideDoubleQuotes;
             argumentStarted = true;
-        } 
-        else if (
-            Character.isWhitespace(currentCharacter)
-            && !insideSingleQuotes
-            && !insideDoubleQuotes
-        ) {
+        }
+
+        // Whitespace separates arguments only outside quotes
+        else if (Character.isWhitespace(ch)
+                && !insideSingleQuotes
+                && !insideDoubleQuotes) {
+
             if (argumentStarted) {
                 arguments.add(currentArgument.toString());
                 currentArgument.setLength(0);
                 argumentStarted = false;
             }
-        } 
+        }
+
+        // Normal character
         else {
-            currentArgument.append(currentCharacter);
+            currentArgument.append(ch);
             argumentStarted = true;
         }
     }
