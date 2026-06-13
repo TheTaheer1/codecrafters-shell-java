@@ -55,39 +55,48 @@ public class Main {
         }
     }
 
-    private static List<String> parseCommandLine(String input) {
-        List<String> arguments = new ArrayList<>();
-        StringBuilder currentArgument = new StringBuilder();
+   private static List<String> parseCommandLine(String input) {
+    List<String> arguments = new ArrayList<>();
+    StringBuilder currentArgument = new StringBuilder();
 
-        boolean insideSingleQuotes = false;
-        boolean argumentStarted = false;
+    boolean insideSingleQuotes = false;
+    boolean insideDoubleQuotes = false;
+    boolean argumentStarted = false;
 
-        for (int i = 0; i < input.length(); i++) {
-            char currentCharacter = input.charAt(i);
+    for (int i = 0; i < input.length(); i++) {
+        char currentCharacter = input.charAt(i);
 
-            if (currentCharacter == '\'') {
-                insideSingleQuotes = !insideSingleQuotes;
-                argumentStarted = true;
-            } else if (Character.isWhitespace(currentCharacter)
-                    && !insideSingleQuotes) {
-
-                if (argumentStarted) {
-                    arguments.add(currentArgument.toString());
-                    currentArgument.setLength(0);
-                    argumentStarted = false;
-                }
-            } else {
-                currentArgument.append(currentCharacter);
-                argumentStarted = true;
+        if (currentCharacter == '\'' && !insideDoubleQuotes) {
+            insideSingleQuotes = !insideSingleQuotes;
+            argumentStarted = true;
+        } 
+        else if (currentCharacter == '"' && !insideSingleQuotes) {
+            insideDoubleQuotes = !insideDoubleQuotes;
+            argumentStarted = true;
+        } 
+        else if (
+            Character.isWhitespace(currentCharacter)
+            && !insideSingleQuotes
+            && !insideDoubleQuotes
+        ) {
+            if (argumentStarted) {
+                arguments.add(currentArgument.toString());
+                currentArgument.setLength(0);
+                argumentStarted = false;
             }
+        } 
+        else {
+            currentArgument.append(currentCharacter);
+            argumentStarted = true;
         }
-
-        if (argumentStarted) {
-            arguments.add(currentArgument.toString());
-        }
-
-        return arguments;
     }
+
+    if (argumentStarted) {
+        arguments.add(currentArgument.toString());
+    }
+
+    return arguments;
+}
 
     private static void handleEcho(List<String> commandParts) {
         if (commandParts.size() == 1) {
