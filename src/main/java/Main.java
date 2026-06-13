@@ -19,139 +19,182 @@ public class Main {
         while (true) {
             System.out.print("$ ");
 
-            String command = reader.readLine();
+            String input = reader.readLine();
 
-            if (command == null) {
+            if (input == null) {
                 break;
             }
 
-            if (command.equals("exit") || command.equals("exit 0")) {
+            List<String> commandParts = parseCommandLine(input);
+
+            if (commandParts.isEmpty()) {
+                continue;
+            }
+
+            String command = commandParts.get(0);
+
+            if (command.equals("exit")) {
                 break;
             }
 
             if (command.equals("echo")) {
-                System.out.println();
-            } else if (command.startsWith("echo ")) {
-                System.out.println(command.substring(5));
+                handleEcho(commandParts);
             } else if (command.equals("pwd")) {
                 System.out.println(currentDirectory);
-            } else if (command.startsWith("cd ")) {
-                changeDirectory(command.substring(3));
-            } else if (command.startsWith("type ")) {
-                handleType(command.substring(5).trim());
+            } else if (command.equals("cd")) {
+                if (commandParts.size() >= 2) {
+                    changeDirectory(commandParts.get(1));
+                }
+            } else if (command.equals("type")) {
+                if (commandParts.size() >= 2) {
+                    handleType(commandParts.get(1));
+                }
             } else {
-                runExternalCommand(command);
+                runExternalCommand(commandParts);
             }
         }
     }
 
-   private static void changeDirectory(String directory) {
-    Path newDirectory;
+    private static List<String> parseCommandLine(String input) {
+        List<String> arguments = new ArrayList<>();
+        StringBuilder currentArgument = new StringBuilder();
 
-    // Handle home directory
-    if (directory.equals("~")) {
-        String home = System.getenv("HOME");
+        boolean insideSingleQuotes = false;
+        boolean argumentStarted = false;
 
-        if (home == null || home.isEmpty()) {
-            System.out.println("cd: ~: No such file or directory");
+        for (int i = 0; i < input.length(); i++) {
+            char currentCharacter = input.charAt(i);
+
+            if (currentCharacter == '\'') {
+                insideSingleQuotes = !insideSingleQuotes;
+                argumentStarted = true;
+            } else if (Character.isWhitespace(currentCharacter)
+                    && !insideSingleQuotes) {
+
+                if (argumentStarted) {
+                    arguments.add(currentArgument.toString());
+                    currentArgument.setLength(0);
+                    argumentStarted = false;
+                }
+            } else {
+                currentArgument.append(currentCharacter);
+                argumentStarted = true;
+            }
+        }
+
+        if (argumentStarted) {
+            arguments.add(currentArgument.toString());
+        }
+
+        return arguments;
+    }
+
+    private static void handleEcho(List<String> commandParts) {
+        if (commandParts.size() == 1) {
+            System.out.println();
             return;
         }
 
-        newDirectory = Paths.get(home);
-    } else {
-        Path requestedPath = Paths.get(directory);
-
-        if (requestedPath.isAbsolute()) {
-            newDirectory = requestedPath;
-        } else {
-            newDirectory = currentDirectory.resolve(requestedPath);
-        }
-    }
-
-    newDirectory = newDirectory.toAbsolutePath().normalize();
-
-    if (Files.isDirectory(newDirectory)) {
-        currentDirectory = newDirectory;
-    } else {
         System.out.println(
-                "cd: " + directory + ": No such file or directory"
+                String.join(" ", commandParts.subList(1, commandParts.size()))
         );
     }
-}
 
-    private static void handleType(String cmd) {
-        if (isBuiltin(cmd)) {
-            System.out.println(cmd + " is a shell builtin");
+    private static void changeDirectory(String directory) {
+        Path newDirectory;
+
+        if (directory.equals("~")) {
+            String home = System.getenv("HOME");
+
+            if (home == null || home.isEmpty()) {
+                System.out.println("cd: ~: No such file or directory");
+                return;
+            }
+
+            newDirectory = Paths.get(home);
+        } else {
+            Path requestedPath = Paths.get(directory);
+
+            if (requestedPath.isAbsolute()) {
+                newDirectory = requestedPath;
+            } else {
+                newDirectory = currentDirectory.resolve(requestedPath);
+            }
+        }
+
+        newDirectory = newDirectory.toAbsolutePath().normalize();
+
+        if (Files.isDirectory(newDirectory)) {
+            currentDirectory = newDirectory;
+        } else {
+            System.out.println(
+                    "cd: " + directory + ": No such file or directory"
+            );
+        }
+    }
+
+    private static void handleType(String command) {
+        if (isBuiltin(command)) {
+            System.out.println(command + " is a shell builtin");
             return;
         }
 
-        String path = findExecutable(cmd);
+        String executablePath = findExecutable(command);
 
-        if (path != null) {
-            System.out.println(cmd + " is " + path);
+        if (executablePath != null) {
+            System.out.println(command + " is " + executablePath);
         } else {
-            System.out.println(cmd + ": not found");
+            System.out.println(command + ": not found");
         }
     }
 
-    private static boolean isBuiltin(String cmd) {
-        return cmd.equals("echo")
-                || cmd.equals("exit")
-                || cmd.equals("type")
-                || cmd.equals("pwd")
-                || cmd.equals("cd");
+    private static boolean isBuiltin(String command) {
+        return command.equals("echo")
+                || command.equals("exit")
+                || command.equals("type")
+                || command.equals("pwd")
+                || command.equals("cd");
     }
 
-    private static String findExecutable(String cmd) {
-        String pathEnv = System.getenv("PATH");
+    private static String findExecutable(String command) {
+        String pathEnvironment = System.getenv("PATH");
 
-        if (pathEnv == null || pathEnv.isEmpty()) {
+        if (pathEnvironment == null || pathEnvironment.isEmpty()) {
             return null;
         }
 
-        String[] directories = pathEnv.split(File.pathSeparator);
+        String[] directories =
+                pathEnvironment.split(File.pathSeparator);
 
         for (String directory : directories) {
-            File file = new File(directory, cmd);
+            File executable = new File(directory, command);
 
-            if (file.isFile() && file.canExecute()) {
-                return file.getPath();
+            if (executable.isFile() && executable.canExecute()) {
+                return executable.getPath();
             }
         }
 
         return null;
     }
 
-    private static void runExternalCommand(String command) throws Exception {
-    String trimmedCommand = command.trim();
+    private static void runExternalCommand(
+            List<String> commandParts
+    ) throws Exception {
 
-    if (trimmedCommand.isEmpty()) {
-        return;
+        String programName = commandParts.get(0);
+
+        if (findExecutable(programName) == null) {
+            System.out.println(programName + ": command not found");
+            return;
+        }
+
+        ProcessBuilder processBuilder =
+                new ProcessBuilder(commandParts);
+
+        processBuilder.directory(currentDirectory.toFile());
+        processBuilder.inheritIO();
+
+        Process process = processBuilder.start();
+        process.waitFor();
     }
-
-    String[] parts = trimmedCommand.split("\\s+");
-    String programName = parts[0];
-
-    // Check whether the executable exists in PATH
-    String executablePath = findExecutable(programName);
-
-    if (executablePath == null) {
-        System.out.println(programName + ": command not found");
-        return;
-    }
-
-    List<String> commandParts = new ArrayList<>();
-
-    // Keep the original program name as argument #0
-    for (String part : parts) {
-        commandParts.add(part);
-    }
-
-    ProcessBuilder processBuilder = new ProcessBuilder(commandParts);
-    processBuilder.directory(currentDirectory.toFile());
-    processBuilder.inheritIO();
-
-    Process process = processBuilder.start();
-    process.waitFor();
-  }
 }
