@@ -1,6 +1,7 @@
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.InputStreamReader;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
@@ -8,7 +9,6 @@ import java.util.List;
 
 public class Main {
 
-    // Current working directory of our shell
     private static Path currentDirectory =
             Paths.get("").toAbsolutePath().normalize();
 
@@ -35,23 +35,40 @@ public class Main {
                 System.out.println(command.substring(5));
             } else if (command.equals("pwd")) {
                 System.out.println(currentDirectory);
+            } else if (command.startsWith("cd ")) {
+                changeDirectory(command.substring(3));
             } else if (command.startsWith("type ")) {
-                String cmd = command.substring(5).trim();
-
-                if (isBuiltin(cmd)) {
-                    System.out.println(cmd + " is a shell builtin");
-                } else {
-                    String path = findExecutable(cmd);
-
-                    if (path != null) {
-                        System.out.println(cmd + " is " + path);
-                    } else {
-                        System.out.println(cmd + ": not found");
-                    }
-                }
+                handleType(command.substring(5).trim());
             } else {
                 runExternalCommand(command);
             }
+        }
+    }
+
+    private static void changeDirectory(String directory) {
+        Path newDirectory = Paths.get(directory).normalize();
+
+        if (Files.isDirectory(newDirectory)) {
+            currentDirectory = newDirectory.toAbsolutePath().normalize();
+        } else {
+            System.out.println(
+                    "cd: " + directory + ": No such file or directory"
+            );
+        }
+    }
+
+    private static void handleType(String cmd) {
+        if (isBuiltin(cmd)) {
+            System.out.println(cmd + " is a shell builtin");
+            return;
+        }
+
+        String path = findExecutable(cmd);
+
+        if (path != null) {
+            System.out.println(cmd + " is " + path);
+        } else {
+            System.out.println(cmd + ": not found");
         }
     }
 
@@ -59,7 +76,8 @@ public class Main {
         return cmd.equals("echo")
                 || cmd.equals("exit")
                 || cmd.equals("type")
-                || cmd.equals("pwd");
+                || cmd.equals("pwd")
+                || cmd.equals("cd");
     }
 
     private static String findExecutable(String cmd) {
@@ -74,7 +92,7 @@ public class Main {
         for (String directory : directories) {
             File file = new File(directory, cmd);
 
-            if (file.exists() && file.isFile() && file.canExecute()) {
+            if (file.isFile() && file.canExecute()) {
                 return file.getPath();
             }
         }
@@ -83,28 +101,31 @@ public class Main {
     }
 
     private static void runExternalCommand(String command) throws Exception {
-        String[] parts = command.trim().split("\\s+");
+        String trimmedCommand = command.trim();
 
-        if (parts.length == 0 || parts[0].isEmpty()) {
+        if (trimmedCommand.isEmpty()) {
             return;
         }
 
+        String[] parts = trimmedCommand.split("\\s+");
         String programName = parts[0];
 
-        if (findExecutable(programName) == null) {
+        String executablePath = findExecutable(programName);
+
+        if (executablePath == null) {
             System.out.println(programName + ": command not found");
             return;
         }
 
         List<String> commandParts = new ArrayList<>();
+        commandParts.add(executablePath);
 
-        for (String part : parts) {
-            commandParts.add(part);
+        for (int i = 1; i < parts.length; i++) {
+            commandParts.add(parts[i]);
         }
 
         ProcessBuilder processBuilder = new ProcessBuilder(commandParts);
 
-        // Run external programs from the shell's current directory
         processBuilder.directory(currentDirectory.toFile());
         processBuilder.inheritIO();
 
