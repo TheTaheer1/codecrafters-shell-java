@@ -66,33 +66,31 @@ public class Main {
     for (int i = 0; i < input.length(); i++) {
         char ch = input.charAt(i);
 
-        // Backslash escaping outside quotes
+        // Backslash escapes the next character only outside quotes
         if (ch == '\\' && !insideSingleQuotes && !insideDoubleQuotes) {
             argumentStarted = true;
 
             if (i + 1 < input.length()) {
-                // Add the next character literally and skip it
                 currentArgument.append(input.charAt(i + 1));
                 i++;
             } else {
-                // Preserve a backslash if it is the final character
                 currentArgument.append('\\');
             }
         }
 
-        // Start/end single quotes
+        // Single quote starts/ends a literal section
         else if (ch == '\'' && !insideDoubleQuotes) {
             insideSingleQuotes = !insideSingleQuotes;
             argumentStarted = true;
         }
 
-        // Start/end double quotes
+        // Double quote starts/ends a quoted section
         else if (ch == '"' && !insideSingleQuotes) {
             insideDoubleQuotes = !insideDoubleQuotes;
             argumentStarted = true;
         }
 
-        // Whitespace separates arguments only outside quotes
+        // Spaces separate arguments only outside quotes
         else if (Character.isWhitespace(ch)
                 && !insideSingleQuotes
                 && !insideDoubleQuotes) {
@@ -104,7 +102,7 @@ public class Main {
             }
         }
 
-        // Normal character
+        // Includes literal backslashes inside single quotes
         else {
             currentArgument.append(ch);
             argumentStarted = true;
