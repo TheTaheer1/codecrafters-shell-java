@@ -233,23 +233,23 @@ public class Main {
     }
 
     private static void runExternalCommand(
-            List<String> commandParts
-    ) throws Exception {
+        List<String> commandParts
+) throws Exception {
 
-        String programName = commandParts.get(0);
+    String programName = commandParts.get(0);
 
-        if (findExecutable(programName) == null) {
-            System.out.println(programName + ": command not found");
-            return;
-        }
-
-        ProcessBuilder processBuilder =
-                new ProcessBuilder(commandParts);
-
-        processBuilder.directory(currentDirectory.toFile());
-        processBuilder.inheritIO();
-
-        Process process = processBuilder.start();
-        process.waitFor();
+    if (findExecutable(programName) == null) {
+        System.out.println(programName + ": command not found");
+        return;
     }
+
+    ProcessBuilder processBuilder =
+            new ProcessBuilder(commandParts);
+
+    processBuilder.directory(currentDirectory.toFile());
+    processBuilder.inheritIO();
+
+    Process process = processBuilder.start();
+    process.waitFor();
+}
 }
