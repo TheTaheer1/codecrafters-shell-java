@@ -38,13 +38,14 @@ public class Main {
             String stderrFile = null;
 
             boolean appendStdout = false;
+            boolean appendStderr = false;
 
             List<String> actualCommandParts = new ArrayList<>();
 
             for (int i = 0; i < commandParts.size(); i++) {
                 String token = commandParts.get(i);
 
-                // Overwrite stdout
+                // Overwrite standard output
                 if (token.equals(">") || token.equals("1>")) {
                     if (i + 1 < commandParts.size()) {
                         stdoutFile = commandParts.get(++i);
@@ -52,7 +53,7 @@ public class Main {
                     }
                 }
 
-                // Append stdout
+                // Append standard output
                 else if (token.equals(">>") || token.equals("1>>")) {
                     if (i + 1 < commandParts.size()) {
                         stdoutFile = commandParts.get(++i);
@@ -60,10 +61,19 @@ public class Main {
                     }
                 }
 
-                // Overwrite stderr
+                // Overwrite standard error
                 else if (token.equals("2>")) {
                     if (i + 1 < commandParts.size()) {
                         stderrFile = commandParts.get(++i);
+                        appendStderr = false;
+                    }
+                }
+
+                // Append standard error
+                else if (token.equals("2>>")) {
+                    if (i + 1 < commandParts.size()) {
+                        stderrFile = commandParts.get(++i);
+                        appendStderr = true;
                     }
                 }
 
@@ -82,12 +92,16 @@ public class Main {
             String command = commandParts.get(0);
 
             /*
-             * Builtins don't create a child process.
-             * If stderr is redirected but no error occurs,
-             * create or empty the stderr file.
+             * Builtins do not create child processes.
+             * Ensure the redirected stderr file is handled even
+             * when the builtin produces no error.
              */
             if (isBuiltin(command) && stderrFile != null) {
-                truncateFile(stderrFile);
+                if (appendStderr) {
+                    ensureFileExists(stderrFile);
+                } else {
+                    truncateFile(stderrFile);
+                }
             }
 
             if (command.equals("exit")) {
@@ -112,7 +126,8 @@ public class Main {
                 if (commandParts.size() >= 2) {
                     changeDirectory(
                             commandParts.get(1),
-                            stderrFile
+                            stderrFile,
+                            appendStderr
                     );
                 }
 
@@ -130,7 +145,8 @@ public class Main {
                         commandParts,
                         stdoutFile,
                         appendStdout,
-                        stderrFile
+                        stderrFile,
+                        appendStderr
                 );
             }
         }
@@ -147,7 +163,7 @@ public class Main {
         for (int i = 0; i < input.length(); i++) {
             char ch = input.charAt(i);
 
-            // Everything is literal inside single quotes
+            // Inside single quotes, everything is literal
             if (insideSingleQuotes) {
                 if (ch == '\'') {
                     insideSingleQuotes = false;
@@ -159,7 +175,7 @@ public class Main {
                 continue;
             }
 
-            // Handle characters inside double quotes
+            // Handle double quotes
             if (insideDoubleQuotes) {
                 if (ch == '"') {
                     insideDoubleQuotes = false;
@@ -201,7 +217,7 @@ public class Main {
                 argumentStarted = true;
 
             } else if (ch == '\\') {
-                // Backslash escapes the next character outside quotes
+                // Outside quotes, backslash escapes any next character
                 if (i + 1 < input.length()) {
                     currentArgument.append(input.charAt(i + 1));
                     i++;
@@ -251,7 +267,8 @@ public class Main {
 
     private static void changeDirectory(
             String directory,
-            String stderrFile
+            String stderrFile,
+            boolean appendStderr
     ) throws IOException {
 
         Path newDirectory;
@@ -262,7 +279,8 @@ public class Main {
             if (home == null || home.isEmpty()) {
                 writeError(
                         "cd: ~: No such file or directory",
-                        stderrFile
+                        stderrFile,
+                        appendStderr
                 );
                 return;
             }
@@ -289,7 +307,8 @@ public class Main {
             writeError(
                     "cd: " + directory
                             + ": No such file or directory",
-                    stderrFile
+                    stderrFile,
+                    appendStderr
             );
         }
     }
@@ -337,8 +356,7 @@ public class Main {
     private static String findExecutable(String command) {
         String pathEnvironment = System.getenv("PATH");
 
-        if (pathEnvironment == null
-                || pathEnvironment.isEmpty()) {
+        if (pathEnvironment == null || pathEnvironment.isEmpty()) {
             return null;
         }
 
@@ -348,8 +366,7 @@ public class Main {
         for (String directory : directories) {
             File executable = new File(directory, command);
 
-            if (executable.isFile()
-                    && executable.canExecute()) {
+            if (executable.isFile() && executable.canExecute()) {
                 return executable.getPath();
             }
         }
@@ -381,6 +398,17 @@ public class Main {
                 StandardOpenOption.TRUNCATE_EXISTING,
                 StandardOpenOption.WRITE
         );
+    }
+
+    private static void ensureFileExists(
+            String fileName
+    ) throws IOException {
+
+        Path filePath = resolvePath(fileName);
+
+        if (!Files.exists(filePath)) {
+            Files.createFile(filePath);
+        }
     }
 
     private static void writeOutput(
@@ -419,7 +447,8 @@ public class Main {
 
     private static void writeError(
             String text,
-            String stderrFile
+            String stderrFile,
+            boolean appendStderr
     ) throws IOException {
 
         if (stderrFile == null) {
@@ -429,21 +458,33 @@ public class Main {
 
         Path filePath = resolvePath(stderrFile);
 
-        Files.writeString(
-                filePath,
-                text + System.lineSeparator(),
-                StandardCharsets.UTF_8,
-                StandardOpenOption.CREATE,
-                StandardOpenOption.TRUNCATE_EXISTING,
-                StandardOpenOption.WRITE
-        );
+        if (appendStderr) {
+            Files.writeString(
+                    filePath,
+                    text + System.lineSeparator(),
+                    StandardCharsets.UTF_8,
+                    StandardOpenOption.CREATE,
+                    StandardOpenOption.APPEND,
+                    StandardOpenOption.WRITE
+            );
+        } else {
+            Files.writeString(
+                    filePath,
+                    text + System.lineSeparator(),
+                    StandardCharsets.UTF_8,
+                    StandardOpenOption.CREATE,
+                    StandardOpenOption.TRUNCATE_EXISTING,
+                    StandardOpenOption.WRITE
+            );
+        }
     }
 
     private static void runExternalCommand(
             List<String> commandParts,
             String stdoutFile,
             boolean appendStdout,
-            String stderrFile
+            String stderrFile,
+            boolean appendStderr
     ) throws Exception {
 
         String programName = commandParts.get(0);
@@ -451,7 +492,8 @@ public class Main {
         if (findExecutable(programName) == null) {
             writeError(
                     programName + ": command not found",
-                    stderrFile
+                    stderrFile,
+                    appendStderr
             );
             return;
         }
@@ -465,6 +507,7 @@ public class Main {
                 ProcessBuilder.Redirect.INHERIT
         );
 
+        // Standard output handling
         if (stdoutFile != null) {
             File outputFile = resolvePath(stdoutFile).toFile();
 
@@ -483,12 +526,19 @@ public class Main {
             );
         }
 
+        // Standard error handling
         if (stderrFile != null) {
-            processBuilder.redirectError(
-                    ProcessBuilder.Redirect.to(
-                            resolvePath(stderrFile).toFile()
-                    )
-            );
+            File errorFile = resolvePath(stderrFile).toFile();
+
+            if (appendStderr) {
+                processBuilder.redirectError(
+                        ProcessBuilder.Redirect.appendTo(errorFile)
+                );
+            } else {
+                processBuilder.redirectError(
+                        ProcessBuilder.Redirect.to(errorFile)
+                );
+            }
         } else {
             processBuilder.redirectError(
                     ProcessBuilder.Redirect.INHERIT
