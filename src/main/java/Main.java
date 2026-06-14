@@ -34,25 +34,34 @@ public class Main {
                 continue;
             }
 
-            // Detect stdout redirection: > or 1>
-            String outputFile = null;
+            String stdoutFile = null;
+            String stderrFile = null;
+
+            /*
+             * Remove redirection operators and their filenames
+             * from the actual command arguments.
+             */
+            List<String> actualCommandParts = new ArrayList<>();
 
             for (int i = 0; i < commandParts.size(); i++) {
                 String token = commandParts.get(i);
 
                 if (token.equals(">") || token.equals("1>")) {
                     if (i + 1 < commandParts.size()) {
-                        outputFile = commandParts.get(i + 1);
+                        stdoutFile = commandParts.get(i + 1);
+                        i++;
                     }
-
-                    // Remove the redirection operator and filename
-                    commandParts = new ArrayList<>(
-                            commandParts.subList(0, i)
-                    );
-
-                    break;
+                } else if (token.equals("2>")) {
+                    if (i + 1 < commandParts.size()) {
+                        stderrFile = commandParts.get(i + 1);
+                        i++;
+                    }
+                } else {
+                    actualCommandParts.add(token);
                 }
             }
+
+            commandParts = actualCommandParts;
 
             if (commandParts.isEmpty()) {
                 continue;
@@ -60,28 +69,55 @@ public class Main {
 
             String command = commandParts.get(0);
 
+            /*
+             * Builtins do not start a child process.
+             * Create or empty their redirected files manually.
+             */
+            if (isBuiltin(command)) {
+                if (stdoutFile != null) {
+                    truncateFile(stdoutFile);
+                }
+
+                if (stderrFile != null) {
+                    truncateFile(stderrFile);
+                }
+            }
+
             if (command.equals("exit")) {
                 break;
             }
 
             if (command.equals("echo")) {
-                handleEcho(commandParts, outputFile);
+                handleEcho(commandParts, stdoutFile);
 
             } else if (command.equals("pwd")) {
-                writeOutput(currentDirectory.toString(), outputFile);
+                writeOutput(
+                        currentDirectory.toString(),
+                        stdoutFile
+                );
 
             } else if (command.equals("cd")) {
                 if (commandParts.size() >= 2) {
-                    changeDirectory(commandParts.get(1));
+                    changeDirectory(
+                            commandParts.get(1),
+                            stderrFile
+                    );
                 }
 
             } else if (command.equals("type")) {
                 if (commandParts.size() >= 2) {
-                    handleType(commandParts.get(1), outputFile);
+                    handleType(
+                            commandParts.get(1),
+                            stdoutFile
+                    );
                 }
 
             } else {
-                runExternalCommand(commandParts, outputFile);
+                runExternalCommand(
+                        commandParts,
+                        stdoutFile,
+                        stderrFile
+                );
             }
         }
     }
@@ -97,7 +133,10 @@ public class Main {
         for (int i = 0; i < input.length(); i++) {
             char ch = input.charAt(i);
 
-            // Everything is literal inside single quotes
+            /*
+             * Everything inside single quotes is literal,
+             * including backslashes and double quotes.
+             */
             if (insideSingleQuotes) {
                 if (ch == '\'') {
                     insideSingleQuotes = false;
@@ -109,7 +148,12 @@ public class Main {
                 continue;
             }
 
-            // Special backslash behavior inside double quotes
+            /*
+             * Inside double quotes:
+             * \" becomes "
+             * \\ becomes \
+             * Other backslashes remain unchanged.
+             */
             if (insideDoubleQuotes) {
                 if (ch == '"') {
                     insideDoubleQuotes = false;
@@ -149,6 +193,10 @@ public class Main {
                 argumentStarted = true;
 
             } else if (ch == '\\') {
+                /*
+                 * Outside quotes, backslash escapes
+                 * any following character.
+                 */
                 if (i + 1 < input.length()) {
                     currentArgument.append(input.charAt(i + 1));
                     i++;
@@ -180,7 +228,7 @@ public class Main {
 
     private static void handleEcho(
             List<String> commandParts,
-            String outputFile
+            String stdoutFile
     ) throws IOException {
 
         String output = "";
@@ -192,18 +240,23 @@ public class Main {
             );
         }
 
-        writeOutput(output, outputFile);
+        writeOutput(output, stdoutFile);
     }
 
-    private static void changeDirectory(String directory) {
+    private static void changeDirectory(
+            String directory,
+            String stderrFile
+    ) throws IOException {
+
         Path newDirectory;
 
         if (directory.equals("~")) {
             String home = System.getenv("HOME");
 
             if (home == null || home.isEmpty()) {
-                System.out.println(
-                        "cd: ~: No such file or directory"
+                writeError(
+                        "cd: ~: No such file or directory",
+                        stderrFile
                 );
                 return;
             }
@@ -216,31 +269,34 @@ public class Main {
             if (requestedPath.isAbsolute()) {
                 newDirectory = requestedPath;
             } else {
-                newDirectory = currentDirectory.resolve(requestedPath);
+                newDirectory =
+                        currentDirectory.resolve(requestedPath);
             }
         }
 
-        newDirectory = newDirectory.toAbsolutePath().normalize();
+        newDirectory =
+                newDirectory.toAbsolutePath().normalize();
 
         if (Files.isDirectory(newDirectory)) {
             currentDirectory = newDirectory;
         } else {
-            System.out.println(
+            writeError(
                     "cd: " + directory
-                            + ": No such file or directory"
+                            + ": No such file or directory",
+                    stderrFile
             );
         }
     }
 
     private static void handleType(
             String command,
-            String outputFile
+            String stdoutFile
     ) throws IOException {
 
         if (isBuiltin(command)) {
             writeOutput(
                     command + " is a shell builtin",
-                    outputFile
+                    stdoutFile
             );
             return;
         }
@@ -250,12 +306,12 @@ public class Main {
         if (executablePath != null) {
             writeOutput(
                     command + " is " + executablePath,
-                    outputFile
+                    stdoutFile
             );
         } else {
             writeOutput(
                     command + ": not found",
-                    outputFile
+                    stdoutFile
             );
         }
     }
@@ -271,7 +327,8 @@ public class Main {
     private static String findExecutable(String command) {
         String pathEnvironment = System.getenv("PATH");
 
-        if (pathEnvironment == null || pathEnvironment.isEmpty()) {
+        if (pathEnvironment == null
+                || pathEnvironment.isEmpty()) {
             return null;
         }
 
@@ -281,7 +338,8 @@ public class Main {
         for (String directory : directories) {
             File executable = new File(directory, command);
 
-            if (executable.isFile() && executable.canExecute()) {
+            if (executable.isFile()
+                    && executable.canExecute()) {
                 return executable.getPath();
             }
         }
@@ -299,17 +357,55 @@ public class Main {
         return currentDirectory.resolve(path).normalize();
     }
 
-    private static void writeOutput(
-            String text,
-            String outputFile
+    private static void truncateFile(
+            String fileName
     ) throws IOException {
 
-        if (outputFile == null) {
+        Path filePath = resolvePath(fileName);
+
+        Files.writeString(
+                filePath,
+                "",
+                StandardCharsets.UTF_8,
+                StandardOpenOption.CREATE,
+                StandardOpenOption.TRUNCATE_EXISTING,
+                StandardOpenOption.WRITE
+        );
+    }
+
+    private static void writeOutput(
+            String text,
+            String stdoutFile
+    ) throws IOException {
+
+        if (stdoutFile == null) {
             System.out.println(text);
             return;
         }
 
-        Path filePath = resolvePath(outputFile);
+        Path filePath = resolvePath(stdoutFile);
+
+        Files.writeString(
+                filePath,
+                text + System.lineSeparator(),
+                StandardCharsets.UTF_8,
+                StandardOpenOption.CREATE,
+                StandardOpenOption.TRUNCATE_EXISTING,
+                StandardOpenOption.WRITE
+        );
+    }
+
+    private static void writeError(
+            String text,
+            String stderrFile
+    ) throws IOException {
+
+        if (stderrFile == null) {
+            System.err.println(text);
+            return;
+        }
+
+        Path filePath = resolvePath(stderrFile);
 
         Files.writeString(
                 filePath,
@@ -323,15 +419,16 @@ public class Main {
 
     private static void runExternalCommand(
             List<String> commandParts,
-            String outputFile
+            String stdoutFile,
+            String stderrFile
     ) throws Exception {
 
         String programName = commandParts.get(0);
 
         if (findExecutable(programName) == null) {
-            // Command-not-found is an error, so print it to stderr
-            System.err.println(
-                    programName + ": command not found"
+            writeError(
+                    programName + ": command not found",
+                    stderrFile
             );
             return;
         }
@@ -341,22 +438,26 @@ public class Main {
 
         processBuilder.directory(currentDirectory.toFile());
 
-        // Keep input connected to terminal
         processBuilder.redirectInput(
                 ProcessBuilder.Redirect.INHERIT
         );
 
-        // Errors should still appear in the terminal
-        processBuilder.redirectError(
-                ProcessBuilder.Redirect.INHERIT
-        );
-
-        if (outputFile != null) {
+        if (stdoutFile != null) {
             processBuilder.redirectOutput(
-                    resolvePath(outputFile).toFile()
+                    resolvePath(stdoutFile).toFile()
             );
         } else {
             processBuilder.redirectOutput(
+                    ProcessBuilder.Redirect.INHERIT
+            );
+        }
+
+        if (stderrFile != null) {
+            processBuilder.redirectError(
+                    resolvePath(stderrFile).toFile()
+            );
+        } else {
+            processBuilder.redirectError(
                     ProcessBuilder.Redirect.INHERIT
             );
         }
