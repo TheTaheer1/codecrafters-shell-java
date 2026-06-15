@@ -23,6 +23,7 @@ public class Main {
 
         while (true) {
             System.out.print("$ ");
+            System.out.flush();
 
             String input = reader.readLine();
 
@@ -42,16 +43,16 @@ public class Main {
             boolean appendStdout = false;
             boolean appendStderr = false;
 
-            /*
-             * Remove redirection operators from the actual
-             * command arguments.
-             */
             List<String> actualCommandParts = new ArrayList<>();
 
+            /*
+             * Find and remove redirection operators from
+             * the command argument list.
+             */
             for (int i = 0; i < commandParts.size(); i++) {
                 String token = commandParts.get(i);
 
-                // Overwrite standard output
+                // Overwrite stdout
                 if (token.equals(">") || token.equals("1>")) {
                     if (i + 1 < commandParts.size()) {
                         stdoutFile = commandParts.get(++i);
@@ -59,7 +60,7 @@ public class Main {
                     }
                 }
 
-                // Append standard output
+                // Append stdout
                 else if (token.equals(">>") || token.equals("1>>")) {
                     if (i + 1 < commandParts.size()) {
                         stdoutFile = commandParts.get(++i);
@@ -67,7 +68,7 @@ public class Main {
                     }
                 }
 
-                // Overwrite standard error
+                // Overwrite stderr
                 else if (token.equals("2>")) {
                     if (i + 1 < commandParts.size()) {
                         stderrFile = commandParts.get(++i);
@@ -75,7 +76,7 @@ public class Main {
                     }
                 }
 
-                // Append standard error
+                // Append stderr
                 else if (token.equals("2>>")) {
                     if (i + 1 < commandParts.size()) {
                         stderrFile = commandParts.get(++i);
@@ -92,7 +93,7 @@ public class Main {
             commandParts = actualCommandParts;
 
             /*
-             * Check whether the command must run in the background.
+             * A final & means run the command in the background.
              */
             boolean runInBackground = false;
 
@@ -112,8 +113,8 @@ public class Main {
             String command = commandParts.get(0);
 
             /*
-             * Builtins do not create child processes.
-             * Handle redirected stderr files manually.
+             * Builtins execute inside this Java process, so
+             * redirected stderr files must be handled manually.
              */
             if (isBuiltin(command) && stderrFile != null) {
                 if (appendStderr) {
@@ -160,7 +161,7 @@ public class Main {
                 }
 
             } else if (command.equals("jobs")) {
-                // Empty implementation for now.
+                // Empty for now. Job listing comes in later stages.
 
             } else {
                 runExternalCommand(
@@ -187,8 +188,7 @@ public class Main {
             char ch = input.charAt(i);
 
             /*
-             * Inside single quotes, every character except
-             * the closing quote is treated literally.
+             * Inside single quotes, everything is literal.
              */
             if (insideSingleQuotes) {
                 if (ch == '\'') {
@@ -202,7 +202,8 @@ public class Main {
             }
 
             /*
-             * Handle characters inside double quotes.
+             * Inside double quotes, backslash only escapes
+             * double quote and backslash for this challenge stage.
              */
             if (insideDoubleQuotes) {
                 if (ch == '"') {
@@ -213,19 +214,10 @@ public class Main {
                     if (i + 1 < input.length()) {
                         char next = input.charAt(i + 1);
 
-                        /*
-                         * Inside double quotes:
-                         * \" becomes "
-                         * \\ becomes \
-                         */
                         if (next == '"' || next == '\\') {
                             currentArgument.append(next);
                             i++;
                         } else {
-                            /*
-                             * Backslashes before other characters
-                             * remain literal.
-                             */
                             currentArgument.append('\\');
                         }
                     } else {
@@ -253,8 +245,8 @@ public class Main {
 
             } else if (ch == '\\') {
                 /*
-                 * Outside quotes, backslash escapes
-                 * the next character.
+                 * Outside quotes, backslash escapes any
+                 * following character.
                  */
                 if (i + 1 < input.length()) {
                     currentArgument.append(input.charAt(i + 1));
@@ -545,11 +537,18 @@ public class Main {
 
         processBuilder.directory(currentDirectory.toFile());
 
+        /*
+         * Let both foreground and background processes share
+         * the shell's terminal input.
+         */
         processBuilder.redirectInput(
                 ProcessBuilder.Redirect.INHERIT
         );
 
-        // Handle standard output
+        /*
+         * If stdout is not redirected to a file, inherit the
+         * shell terminal. This allows background output to appear.
+         */
         if (stdoutFile != null) {
             File outputFile = resolvePath(stdoutFile).toFile();
 
@@ -568,7 +567,10 @@ public class Main {
             );
         }
 
-        // Handle standard error
+        /*
+         * If stderr is not redirected to a file, inherit the
+         * shell terminal as well.
+         */
         if (stderrFile != null) {
             File errorFile = resolvePath(stderrFile).toFile();
 
@@ -597,8 +599,9 @@ public class Main {
             );
 
             /*
-             * Do not call waitFor().
-             * The shell immediately displays the next prompt.
+             * No waitFor() here.
+             * The background process keeps running and can still
+             * print through inherited stdout and stderr.
              */
         } else {
             process.waitFor();
