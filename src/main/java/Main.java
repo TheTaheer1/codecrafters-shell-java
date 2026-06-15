@@ -93,8 +93,7 @@ public class Main {
 
             /*
              * Builtins do not create child processes.
-             * Ensure the redirected stderr file is handled even
-             * when the builtin produces no error.
+             * Handle stderr redirection manually.
              */
             if (isBuiltin(command) && stderrFile != null) {
                 if (appendStderr) {
@@ -140,6 +139,10 @@ public class Main {
                     );
                 }
 
+            } else if (command.equals("jobs")) {
+                // Empty implementation for now.
+                // No background jobs are registered yet.
+
             } else {
                 runExternalCommand(
                         commandParts,
@@ -163,7 +166,7 @@ public class Main {
         for (int i = 0; i < input.length(); i++) {
             char ch = input.charAt(i);
 
-            // Inside single quotes, everything is literal
+            // Everything inside single quotes is literal
             if (insideSingleQuotes) {
                 if (ch == '\'') {
                     insideSingleQuotes = false;
@@ -190,7 +193,6 @@ public class Main {
                             currentArgument.append(next);
                             i++;
                         } else {
-                            // Preserve backslash for other characters
                             currentArgument.append('\\');
                         }
                     } else {
@@ -217,7 +219,7 @@ public class Main {
                 argumentStarted = true;
 
             } else if (ch == '\\') {
-                // Outside quotes, backslash escapes any next character
+                // Outside quotes, backslash escapes the next character
                 if (i + 1 < input.length()) {
                     currentArgument.append(input.charAt(i + 1));
                     i++;
@@ -350,7 +352,8 @@ public class Main {
                 || command.equals("exit")
                 || command.equals("type")
                 || command.equals("pwd")
-                || command.equals("cd");
+                || command.equals("cd")
+                || command.equals("jobs");
     }
 
     private static String findExecutable(String command) {
