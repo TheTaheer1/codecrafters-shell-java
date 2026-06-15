@@ -15,8 +15,6 @@ public class Main {
     private static Path currentDirectory =
             Paths.get("").toAbsolutePath().normalize();
 
-    private static int nextJobNumber = 1;
-
     private static final List<Job> jobs = new ArrayList<>();
 
     private static class Job {
@@ -37,8 +35,8 @@ public class Main {
 
         while (true) {
             /*
-             * Before displaying the next prompt, check whether
-             * any background process has completed.
+             * Before showing a new prompt, display and remove
+             * any background jobs that have completed.
              */
             reapCompletedJobsBeforePrompt();
 
@@ -68,7 +66,7 @@ public class Main {
             List<String> actualCommandParts = new ArrayList<>();
 
             /*
-             * Detect and remove redirection operators.
+             * Find and remove redirection operators.
              */
             for (int i = 0; i < commandParts.size(); i++) {
                 String token = commandParts.get(i);
@@ -127,8 +125,8 @@ public class Main {
             String command = commandParts.get(0);
 
             /*
-             * Builtins run inside this Java process.
-             * Handle stderr redirection manually.
+             * Builtins run inside the Java process, so handle
+             * stderr redirection manually.
              */
             if (isBuiltin(command) && stderrFile != null) {
                 if (appendStderr) {
@@ -206,7 +204,7 @@ public class Main {
             char ch = input.charAt(i);
 
             /*
-             * Everything inside single quotes is literal.
+             * Inside single quotes, everything is literal.
              */
             if (insideSingleQuotes) {
                 if (ch == '\'') {
@@ -220,7 +218,7 @@ public class Main {
             }
 
             /*
-             * Handle characters inside double quotes.
+             * Handle double quotes.
              */
             if (insideDoubleQuotes) {
                 if (ch == '"') {
@@ -307,18 +305,9 @@ public class Main {
             );
         }
 
-        writeOutput(
-                output,
-                stdoutFile,
-                appendStdout
-        );
+        writeOutput(output, stdoutFile, appendStdout);
     }
 
-    /*
-     * Called when the user explicitly runs the jobs command.
-     *
-     * Completed jobs are displayed once and then removed.
-     */
     private static void handleJobs(
             String stdoutFile,
             boolean appendStdout
@@ -336,15 +325,35 @@ public class Main {
             return;
         }
 
+        Job currentJob = jobs.get(jobs.size() - 1);
+
+        Job previousJob = jobs.size() >= 2
+                ? jobs.get(jobs.size() - 2)
+                : null;
+
+        /*
+         * Display jobs in numerical order, even when a recycled
+         * number was assigned to a newly started job.
+         */
+        List<Job> jobsToDisplay = new ArrayList<>(jobs);
+
+        jobsToDisplay.sort(
+                (first, second) ->
+                        Integer.compare(
+                                first.jobNumber,
+                                second.jobNumber
+                        )
+        );
+
         StringBuilder output = new StringBuilder();
         List<Job> completedJobs = new ArrayList<>();
 
-        int totalJobs = jobs.size();
+        for (int i = 0; i < jobsToDisplay.size(); i++) {
+            Job job = jobsToDisplay.get(i);
 
-        for (int i = 0; i < totalJobs; i++) {
-            Job job = jobs.get(i);
+            String marker =
+                    getJobMarker(job, currentJob, previousJob);
 
-            String marker = getJobMarker(i, totalJobs);
             boolean running = job.process.isAlive();
 
             String status;
@@ -372,7 +381,7 @@ public class Main {
                     )
             );
 
-            if (i < totalJobs - 1) {
+            if (i < jobsToDisplay.size() - 1) {
                 output.append(System.lineSeparator());
             }
         }
@@ -383,27 +392,44 @@ public class Main {
                 appendStdout
         );
 
+        /*
+         * Completed jobs are displayed once, then removed.
+         * Their job numbers can now be reused.
+         */
         jobs.removeAll(completedJobs);
     }
 
-    /*
-     * Called automatically before every new prompt.
-     *
-     * Completed background jobs are displayed and removed.
-     */
     private static void reapCompletedJobsBeforePrompt() {
         if (jobs.isEmpty()) {
             return;
         }
 
+        Job currentJob = jobs.get(jobs.size() - 1);
+
+        Job previousJob = jobs.size() >= 2
+                ? jobs.get(jobs.size() - 2)
+                : null;
+
+        List<Job> jobsToCheck = new ArrayList<>(jobs);
+
+        jobsToCheck.sort(
+                (first, second) ->
+                        Integer.compare(
+                                first.jobNumber,
+                                second.jobNumber
+                        )
+        );
+
         List<Job> completedJobs = new ArrayList<>();
-        int totalJobs = jobs.size();
 
-        for (int i = 0; i < totalJobs; i++) {
-            Job job = jobs.get(i);
-
+        for (Job job : jobsToCheck) {
             if (!job.process.isAlive()) {
-                String marker = getJobMarker(i, totalJobs);
+                String marker =
+                        getJobMarker(
+                                job,
+                                currentJob,
+                                previousJob
+                        );
 
                 reapProcess(job.process);
 
@@ -422,30 +448,60 @@ public class Main {
             }
         }
 
+        /*
+         * Removing completed jobs makes their job numbers
+         * available for reuse.
+         */
         jobs.removeAll(completedJobs);
     }
 
     private static String getJobMarker(
-            int index,
-            int totalJobs
+            Job job,
+            Job currentJob,
+            Job previousJob
     ) {
-        if (index == totalJobs - 1) {
+        if (job == currentJob) {
             return "+";
         }
 
-        if (index == totalJobs - 2) {
+        if (job == previousJob) {
             return "-";
         }
 
         return " ";
     }
 
+    /*
+     * Find the smallest positive integer that is not currently
+     * used by a job.
+     *
+     * Example:
+     * Existing jobs: 1 and 3
+     * Returned number: 2
+     */
+    private static int getSmallestAvailableJobNumber() {
+        int candidate = 1;
+
+        while (true) {
+            boolean alreadyUsed = false;
+
+            for (Job job : jobs) {
+                if (job.jobNumber == candidate) {
+                    alreadyUsed = true;
+                    break;
+                }
+            }
+
+            if (!alreadyUsed) {
+                return candidate;
+            }
+
+            candidate++;
+        }
+    }
+
     private static void reapProcess(Process process) {
         try {
-            /*
-             * The process has already finished, so waitFor()
-             * returns immediately and acknowledges its exit.
-             */
             process.waitFor();
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
@@ -765,7 +821,11 @@ public class Main {
         Process process = processBuilder.start();
 
         if (runInBackground) {
-            int jobNumber = nextJobNumber++;
+            /*
+             * Recycle the smallest currently unused job number.
+             */
+            int jobNumber =
+                    getSmallestAvailableJobNumber();
 
             jobs.add(
                     new Job(
