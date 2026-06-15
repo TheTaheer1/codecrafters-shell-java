@@ -36,6 +36,12 @@ public class Main {
                 new BufferedReader(new InputStreamReader(System.in));
 
         while (true) {
+            /*
+             * Before displaying the next prompt, check whether
+             * any background process has completed.
+             */
+            reapCompletedJobsBeforePrompt();
+
             System.out.print("$ ");
             System.out.flush();
 
@@ -61,7 +67,9 @@ public class Main {
 
             List<String> actualCommandParts = new ArrayList<>();
 
-            // Detect redirection operators
+            /*
+             * Detect and remove redirection operators.
+             */
             for (int i = 0; i < commandParts.size(); i++) {
                 String token = commandParts.get(i);
 
@@ -98,11 +106,14 @@ public class Main {
 
             commandParts = actualCommandParts;
 
-            // Detect background execution
+            /*
+             * A final & means background execution.
+             */
             boolean runInBackground = false;
 
             if (!commandParts.isEmpty()
-                    && commandParts.get(commandParts.size() - 1)
+                    && commandParts
+                    .get(commandParts.size() - 1)
                     .equals("&")) {
 
                 runInBackground = true;
@@ -115,7 +126,10 @@ public class Main {
 
             String command = commandParts.get(0);
 
-            // Handle builtin stderr redirection
+            /*
+             * Builtins run inside this Java process.
+             * Handle stderr redirection manually.
+             */
             if (isBuiltin(command) && stderrFile != null) {
                 if (appendStderr) {
                     ensureFileExists(stderrFile);
@@ -191,7 +205,9 @@ public class Main {
         for (int i = 0; i < input.length(); i++) {
             char ch = input.charAt(i);
 
-            // Everything inside single quotes is literal
+            /*
+             * Everything inside single quotes is literal.
+             */
             if (insideSingleQuotes) {
                 if (ch == '\'') {
                     insideSingleQuotes = false;
@@ -203,7 +219,9 @@ public class Main {
                 continue;
             }
 
-            // Handle double quotes
+            /*
+             * Handle characters inside double quotes.
+             */
             if (insideDoubleQuotes) {
                 if (ch == '"') {
                     insideDoubleQuotes = false;
@@ -233,7 +251,9 @@ public class Main {
                 continue;
             }
 
-            // Outside quotes
+            /*
+             * Outside quotes.
+             */
             if (ch == '\'') {
                 insideSingleQuotes = true;
                 argumentStarted = true;
@@ -287,9 +307,18 @@ public class Main {
             );
         }
 
-        writeOutput(output, stdoutFile, appendStdout);
+        writeOutput(
+                output,
+                stdoutFile,
+                appendStdout
+        );
     }
 
+    /*
+     * Called when the user explicitly runs the jobs command.
+     *
+     * Completed jobs are displayed once and then removed.
+     */
     private static void handleJobs(
             String stdoutFile,
             boolean appendStdout
@@ -315,22 +344,13 @@ public class Main {
         for (int i = 0; i < totalJobs; i++) {
             Job job = jobs.get(i);
 
-            String marker;
-
-            if (i == totalJobs - 1) {
-                marker = "+";
-            } else if (i == totalJobs - 2) {
-                marker = "-";
-            } else {
-                marker = " ";
-            }
-
-            boolean isRunning = job.process.isAlive();
+            String marker = getJobMarker(i, totalJobs);
+            boolean running = job.process.isAlive();
 
             String status;
             String displayedCommand;
 
-            if (isRunning) {
+            if (running) {
                 status = "Running";
                 displayedCommand = job.command;
             } else {
@@ -338,16 +358,7 @@ public class Main {
                 displayedCommand =
                         removeTrailingAmpersand(job.command);
 
-                /*
-                 * The process has already finished, so waitFor()
-                 * returns immediately and acknowledges its exit.
-                 */
-                try {
-                    job.process.waitFor();
-                } catch (InterruptedException exception) {
-                    Thread.currentThread().interrupt();
-                }
-
+                reapProcess(job.process);
                 completedJobs.add(job);
             }
 
@@ -372,13 +383,78 @@ public class Main {
                 appendStdout
         );
 
-        /*
-         * Done jobs are removed only after being displayed once.
-         */
         jobs.removeAll(completedJobs);
     }
 
-    private static String removeTrailingAmpersand(String command) {
+    /*
+     * Called automatically before every new prompt.
+     *
+     * Completed background jobs are displayed and removed.
+     */
+    private static void reapCompletedJobsBeforePrompt() {
+        if (jobs.isEmpty()) {
+            return;
+        }
+
+        List<Job> completedJobs = new ArrayList<>();
+        int totalJobs = jobs.size();
+
+        for (int i = 0; i < totalJobs; i++) {
+            Job job = jobs.get(i);
+
+            if (!job.process.isAlive()) {
+                String marker = getJobMarker(i, totalJobs);
+
+                reapProcess(job.process);
+
+                String displayedCommand =
+                        removeTrailingAmpersand(job.command);
+
+                System.out.printf(
+                        "[%d]%s  %-24s%s%n",
+                        job.jobNumber,
+                        marker,
+                        "Done",
+                        displayedCommand
+                );
+
+                completedJobs.add(job);
+            }
+        }
+
+        jobs.removeAll(completedJobs);
+    }
+
+    private static String getJobMarker(
+            int index,
+            int totalJobs
+    ) {
+        if (index == totalJobs - 1) {
+            return "+";
+        }
+
+        if (index == totalJobs - 2) {
+            return "-";
+        }
+
+        return " ";
+    }
+
+    private static void reapProcess(Process process) {
+        try {
+            /*
+             * The process has already finished, so waitFor()
+             * returns immediately and acknowledges its exit.
+             */
+            process.waitFor();
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static String removeTrailingAmpersand(
+            String command
+    ) {
         return command.replaceFirst("\\s*&\\s*$", "");
     }
 
@@ -634,7 +710,9 @@ public class Main {
                 ProcessBuilder.Redirect.INHERIT
         );
 
-        // Standard output
+        /*
+         * Standard output handling.
+         */
         if (stdoutFile != null) {
             File outputFile =
                     resolvePath(stdoutFile).toFile();
@@ -658,7 +736,9 @@ public class Main {
             );
         }
 
-        // Standard error
+        /*
+         * Standard error handling.
+         */
         if (stderrFile != null) {
             File errorFile =
                     resolvePath(stderrFile).toFile();
