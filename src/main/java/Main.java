@@ -17,6 +17,20 @@ public class Main {
 
     private static int nextJobNumber = 1;
 
+    private static final List<Job> jobs = new ArrayList<>();
+
+    private static class Job {
+        private final int jobNumber;
+        private final Process process;
+        private final String command;
+
+        Job(int jobNumber, Process process, String command) {
+            this.jobNumber = jobNumber;
+            this.process = process;
+            this.command = command;
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         BufferedReader reader =
                 new BufferedReader(new InputStreamReader(System.in));
@@ -30,6 +44,8 @@ public class Main {
             if (input == null) {
                 break;
             }
+
+            String originalCommand = input.trim();
 
             List<String> commandParts = parseCommandLine(input);
 
@@ -45,56 +61,40 @@ public class Main {
 
             List<String> actualCommandParts = new ArrayList<>();
 
-            /*
-             * Find and remove redirection operators from
-             * the command argument list.
-             */
+            // Find and remove redirection operators
             for (int i = 0; i < commandParts.size(); i++) {
                 String token = commandParts.get(i);
 
-                // Overwrite stdout
                 if (token.equals(">") || token.equals("1>")) {
                     if (i + 1 < commandParts.size()) {
                         stdoutFile = commandParts.get(++i);
                         appendStdout = false;
                     }
-                }
+                } else if (token.equals(">>")
+                        || token.equals("1>>")) {
 
-                // Append stdout
-                else if (token.equals(">>") || token.equals("1>>")) {
                     if (i + 1 < commandParts.size()) {
                         stdoutFile = commandParts.get(++i);
                         appendStdout = true;
                     }
-                }
-
-                // Overwrite stderr
-                else if (token.equals("2>")) {
+                } else if (token.equals("2>")) {
                     if (i + 1 < commandParts.size()) {
                         stderrFile = commandParts.get(++i);
                         appendStderr = false;
                     }
-                }
-
-                // Append stderr
-                else if (token.equals("2>>")) {
+                } else if (token.equals("2>>")) {
                     if (i + 1 < commandParts.size()) {
                         stderrFile = commandParts.get(++i);
                         appendStderr = true;
                     }
-                }
-
-                // Normal command or argument
-                else {
+                } else {
                     actualCommandParts.add(token);
                 }
             }
 
             commandParts = actualCommandParts;
 
-            /*
-             * A final & means run the command in the background.
-             */
+            // Check for background execution
             boolean runInBackground = false;
 
             if (!commandParts.isEmpty()
@@ -112,10 +112,7 @@ public class Main {
 
             String command = commandParts.get(0);
 
-            /*
-             * Builtins execute inside this Java process, so
-             * redirected stderr files must be handled manually.
-             */
+            // Handle stderr file for builtins
             if (isBuiltin(command) && stderrFile != null) {
                 if (appendStderr) {
                     ensureFileExists(stderrFile);
@@ -161,7 +158,7 @@ public class Main {
                 }
 
             } else if (command.equals("jobs")) {
-                // Empty for now. Job listing comes in later stages.
+                handleJobs(stdoutFile, appendStdout);
 
             } else {
                 runExternalCommand(
@@ -170,7 +167,8 @@ public class Main {
                         appendStdout,
                         stderrFile,
                         appendStderr,
-                        runInBackground
+                        runInBackground,
+                        originalCommand
                 );
             }
         }
@@ -187,9 +185,7 @@ public class Main {
         for (int i = 0; i < input.length(); i++) {
             char ch = input.charAt(i);
 
-            /*
-             * Inside single quotes, everything is literal.
-             */
+            // Inside single quotes, everything is literal
             if (insideSingleQuotes) {
                 if (ch == '\'') {
                     insideSingleQuotes = false;
@@ -201,10 +197,7 @@ public class Main {
                 continue;
             }
 
-            /*
-             * Inside double quotes, backslash only escapes
-             * double quote and backslash for this challenge stage.
-             */
+            // Inside double quotes
             if (insideDoubleQuotes) {
                 if (ch == '"') {
                     insideDoubleQuotes = false;
@@ -244,10 +237,6 @@ public class Main {
                 argumentStarted = true;
 
             } else if (ch == '\\') {
-                /*
-                 * Outside quotes, backslash escapes any
-                 * following character.
-                 */
                 if (i + 1 < input.length()) {
                     currentArgument.append(input.charAt(i + 1));
                     i++;
@@ -293,6 +282,60 @@ public class Main {
         }
 
         writeOutput(output, stdoutFile, appendStdout);
+    }
+
+    private static void handleJobs(
+            String stdoutFile,
+            boolean appendStdout
+    ) throws IOException {
+
+        if (jobs.isEmpty()) {
+            if (stdoutFile != null) {
+                if (appendStdout) {
+                    ensureFileExists(stdoutFile);
+                } else {
+                    truncateFile(stdoutFile);
+                }
+            }
+
+            return;
+        }
+
+        StringBuilder output = new StringBuilder();
+
+        // Most recently added job is marked with +
+        int currentJobNumber =
+                jobs.get(jobs.size() - 1).jobNumber;
+
+        for (int i = 0; i < jobs.size(); i++) {
+            Job job = jobs.get(i);
+
+            String status =
+                    job.process.isAlive() ? "Running" : "Done";
+
+            String marker =
+                    job.jobNumber == currentJobNumber ? "+" : " ";
+
+            output.append(
+                    String.format(
+                            "[%d]%s  %-24s%s",
+                            job.jobNumber,
+                            marker,
+                            status,
+                            job.command
+                    )
+            );
+
+            if (i < jobs.size() - 1) {
+                output.append(System.lineSeparator());
+            }
+        }
+
+        writeOutput(
+                output.toString(),
+                stdoutFile,
+                appendStdout
+        );
     }
 
     private static void changeDirectory(
@@ -518,7 +561,8 @@ public class Main {
             boolean appendStdout,
             String stderrFile,
             boolean appendStderr,
-            boolean runInBackground
+            boolean runInBackground,
+            String originalCommand
     ) throws Exception {
 
         String programName = commandParts.get(0);
@@ -537,18 +581,11 @@ public class Main {
 
         processBuilder.directory(currentDirectory.toFile());
 
-        /*
-         * Let both foreground and background processes share
-         * the shell's terminal input.
-         */
         processBuilder.redirectInput(
                 ProcessBuilder.Redirect.INHERIT
         );
 
-        /*
-         * If stdout is not redirected to a file, inherit the
-         * shell terminal. This allows background output to appear.
-         */
+        // Standard output
         if (stdoutFile != null) {
             File outputFile = resolvePath(stdoutFile).toFile();
 
@@ -567,10 +604,7 @@ public class Main {
             );
         }
 
-        /*
-         * If stderr is not redirected to a file, inherit the
-         * shell terminal as well.
-         */
+        // Standard error
         if (stderrFile != null) {
             File errorFile = resolvePath(stderrFile).toFile();
 
@@ -594,15 +628,17 @@ public class Main {
         if (runInBackground) {
             int jobNumber = nextJobNumber++;
 
+            jobs.add(
+                    new Job(
+                            jobNumber,
+                            process,
+                            originalCommand
+                    )
+            );
+
             System.out.println(
                     "[" + jobNumber + "] " + process.pid()
             );
-
-            /*
-             * No waitFor() here.
-             * The background process keeps running and can still
-             * print through inherited stdout and stderr.
-             */
         } else {
             process.waitFor();
         }
