@@ -61,7 +61,9 @@ public class Main {
 
             List<String> actualCommandParts = new ArrayList<>();
 
-            // Find and remove redirection operators
+            /*
+             * Detect and remove redirection operators.
+             */
             for (int i = 0; i < commandParts.size(); i++) {
                 String token = commandParts.get(i);
 
@@ -70,6 +72,7 @@ public class Main {
                         stdoutFile = commandParts.get(++i);
                         appendStdout = false;
                     }
+
                 } else if (token.equals(">>")
                         || token.equals("1>>")) {
 
@@ -77,16 +80,19 @@ public class Main {
                         stdoutFile = commandParts.get(++i);
                         appendStdout = true;
                     }
+
                 } else if (token.equals("2>")) {
                     if (i + 1 < commandParts.size()) {
                         stderrFile = commandParts.get(++i);
                         appendStderr = false;
                     }
+
                 } else if (token.equals("2>>")) {
                     if (i + 1 < commandParts.size()) {
                         stderrFile = commandParts.get(++i);
                         appendStderr = true;
                     }
+
                 } else {
                     actualCommandParts.add(token);
                 }
@@ -94,7 +100,9 @@ public class Main {
 
             commandParts = actualCommandParts;
 
-            // Check for background execution
+            /*
+             * Check whether the final token is &.
+             */
             boolean runInBackground = false;
 
             if (!commandParts.isEmpty()
@@ -112,7 +120,10 @@ public class Main {
 
             String command = commandParts.get(0);
 
-            // Handle stderr file for builtins
+            /*
+             * Builtins run inside this Java program.
+             * Handle stderr redirection manually.
+             */
             if (isBuiltin(command) && stderrFile != null) {
                 if (appendStderr) {
                     ensureFileExists(stderrFile);
@@ -158,7 +169,10 @@ public class Main {
                 }
 
             } else if (command.equals("jobs")) {
-                handleJobs(stdoutFile, appendStdout);
+                handleJobs(
+                        stdoutFile,
+                        appendStdout
+                );
 
             } else {
                 runExternalCommand(
@@ -185,7 +199,9 @@ public class Main {
         for (int i = 0; i < input.length(); i++) {
             char ch = input.charAt(i);
 
-            // Inside single quotes, everything is literal
+            /*
+             * Inside single quotes, everything is literal.
+             */
             if (insideSingleQuotes) {
                 if (ch == '\'') {
                     insideSingleQuotes = false;
@@ -197,7 +213,9 @@ public class Main {
                 continue;
             }
 
-            // Inside double quotes
+            /*
+             * Inside double quotes.
+             */
             if (insideDoubleQuotes) {
                 if (ch == '"') {
                     insideDoubleQuotes = false;
@@ -227,7 +245,9 @@ public class Main {
                 continue;
             }
 
-            // Outside quotes
+            /*
+             * Outside quotes.
+             */
             if (ch == '\'') {
                 insideSingleQuotes = true;
                 argumentStarted = true;
@@ -281,7 +301,11 @@ public class Main {
             );
         }
 
-        writeOutput(output, stdoutFile, appendStdout);
+        writeOutput(
+                output,
+                stdoutFile,
+                appendStdout
+        );
     }
 
     private static void handleJobs(
@@ -302,19 +326,26 @@ public class Main {
         }
 
         StringBuilder output = new StringBuilder();
+        int totalJobs = jobs.size();
 
-        // Most recently added job is marked with +
-        int currentJobNumber =
-                jobs.get(jobs.size() - 1).jobNumber;
-
-        for (int i = 0; i < jobs.size(); i++) {
+        for (int i = 0; i < totalJobs; i++) {
             Job job = jobs.get(i);
+
+            String marker;
+
+            if (i == totalJobs - 1) {
+                // Most recent background job
+                marker = "+";
+            } else if (i == totalJobs - 2) {
+                // Second most recent background job
+                marker = "-";
+            } else {
+                // All older background jobs
+                marker = " ";
+            }
 
             String status =
                     job.process.isAlive() ? "Running" : "Done";
-
-            String marker =
-                    job.jobNumber == currentJobNumber ? "+" : " ";
 
             output.append(
                     String.format(
@@ -326,7 +357,7 @@ public class Main {
                     )
             );
 
-            if (i < jobs.size() - 1) {
+            if (i < totalJobs - 1) {
                 output.append(System.lineSeparator());
             }
         }
@@ -439,7 +470,8 @@ public class Main {
                 pathEnvironment.split(File.pathSeparator);
 
         for (String directory : directories) {
-            File executable = new File(directory, command);
+            File executable =
+                    new File(directory, command);
 
             if (executable.isFile()
                     && executable.canExecute()) {
@@ -457,7 +489,9 @@ public class Main {
             return path.normalize();
         }
 
-        return currentDirectory.resolve(path).normalize();
+        return currentDirectory
+                .resolve(path)
+                .normalize();
     }
 
     private static void truncateFile(
@@ -579,23 +613,32 @@ public class Main {
         ProcessBuilder processBuilder =
                 new ProcessBuilder(commandParts);
 
-        processBuilder.directory(currentDirectory.toFile());
+        processBuilder.directory(
+                currentDirectory.toFile()
+        );
 
         processBuilder.redirectInput(
                 ProcessBuilder.Redirect.INHERIT
         );
 
-        // Standard output
+        /*
+         * Standard output handling.
+         */
         if (stdoutFile != null) {
-            File outputFile = resolvePath(stdoutFile).toFile();
+            File outputFile =
+                    resolvePath(stdoutFile).toFile();
 
             if (appendStdout) {
                 processBuilder.redirectOutput(
-                        ProcessBuilder.Redirect.appendTo(outputFile)
+                        ProcessBuilder.Redirect.appendTo(
+                                outputFile
+                        )
                 );
             } else {
                 processBuilder.redirectOutput(
-                        ProcessBuilder.Redirect.to(outputFile)
+                        ProcessBuilder.Redirect.to(
+                                outputFile
+                        )
                 );
             }
         } else {
@@ -604,17 +647,24 @@ public class Main {
             );
         }
 
-        // Standard error
+        /*
+         * Standard error handling.
+         */
         if (stderrFile != null) {
-            File errorFile = resolvePath(stderrFile).toFile();
+            File errorFile =
+                    resolvePath(stderrFile).toFile();
 
             if (appendStderr) {
                 processBuilder.redirectError(
-                        ProcessBuilder.Redirect.appendTo(errorFile)
+                        ProcessBuilder.Redirect.appendTo(
+                                errorFile
+                        )
                 );
             } else {
                 processBuilder.redirectError(
-                        ProcessBuilder.Redirect.to(errorFile)
+                        ProcessBuilder.Redirect.to(
+                                errorFile
+                        )
                 );
             }
         } else {
@@ -637,8 +687,10 @@ public class Main {
             );
 
             System.out.println(
-                    "[" + jobNumber + "] " + process.pid()
+                    "[" + jobNumber + "] "
+                            + process.pid()
             );
+
         } else {
             process.waitFor();
         }
