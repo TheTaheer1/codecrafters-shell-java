@@ -15,6 +15,8 @@ public class Main {
     private static Path currentDirectory =
             Paths.get("").toAbsolutePath().normalize();
 
+    private static int nextJobNumber = 1;
+
     public static void main(String[] args) throws Exception {
         BufferedReader reader =
                 new BufferedReader(new InputStreamReader(System.in));
@@ -40,6 +42,10 @@ public class Main {
             boolean appendStdout = false;
             boolean appendStderr = false;
 
+            /*
+             * Remove redirection operators from the actual
+             * command arguments.
+             */
             List<String> actualCommandParts = new ArrayList<>();
 
             for (int i = 0; i < commandParts.size(); i++) {
@@ -85,6 +91,20 @@ public class Main {
 
             commandParts = actualCommandParts;
 
+            /*
+             * Check whether the command must run in the background.
+             */
+            boolean runInBackground = false;
+
+            if (!commandParts.isEmpty()
+                    && commandParts
+                    .get(commandParts.size() - 1)
+                    .equals("&")) {
+
+                runInBackground = true;
+                commandParts.remove(commandParts.size() - 1);
+            }
+
             if (commandParts.isEmpty()) {
                 continue;
             }
@@ -93,7 +113,7 @@ public class Main {
 
             /*
              * Builtins do not create child processes.
-             * Handle stderr redirection manually.
+             * Handle redirected stderr files manually.
              */
             if (isBuiltin(command) && stderrFile != null) {
                 if (appendStderr) {
@@ -141,7 +161,6 @@ public class Main {
 
             } else if (command.equals("jobs")) {
                 // Empty implementation for now.
-                // No background jobs are registered yet.
 
             } else {
                 runExternalCommand(
@@ -149,7 +168,8 @@ public class Main {
                         stdoutFile,
                         appendStdout,
                         stderrFile,
-                        appendStderr
+                        appendStderr,
+                        runInBackground
                 );
             }
         }
@@ -166,7 +186,10 @@ public class Main {
         for (int i = 0; i < input.length(); i++) {
             char ch = input.charAt(i);
 
-            // Everything inside single quotes is literal
+            /*
+             * Inside single quotes, every character except
+             * the closing quote is treated literally.
+             */
             if (insideSingleQuotes) {
                 if (ch == '\'') {
                     insideSingleQuotes = false;
@@ -178,7 +201,9 @@ public class Main {
                 continue;
             }
 
-            // Handle double quotes
+            /*
+             * Handle characters inside double quotes.
+             */
             if (insideDoubleQuotes) {
                 if (ch == '"') {
                     insideDoubleQuotes = false;
@@ -188,11 +213,19 @@ public class Main {
                     if (i + 1 < input.length()) {
                         char next = input.charAt(i + 1);
 
-                        // Inside double quotes, \" and \\ are escaped
+                        /*
+                         * Inside double quotes:
+                         * \" becomes "
+                         * \\ becomes \
+                         */
                         if (next == '"' || next == '\\') {
                             currentArgument.append(next);
                             i++;
                         } else {
+                            /*
+                             * Backslashes before other characters
+                             * remain literal.
+                             */
                             currentArgument.append('\\');
                         }
                     } else {
@@ -219,7 +252,10 @@ public class Main {
                 argumentStarted = true;
 
             } else if (ch == '\\') {
-                // Outside quotes, backslash escapes the next character
+                /*
+                 * Outside quotes, backslash escapes
+                 * the next character.
+                 */
                 if (i + 1 < input.length()) {
                     currentArgument.append(input.charAt(i + 1));
                     i++;
@@ -359,7 +395,8 @@ public class Main {
     private static String findExecutable(String command) {
         String pathEnvironment = System.getenv("PATH");
 
-        if (pathEnvironment == null || pathEnvironment.isEmpty()) {
+        if (pathEnvironment == null
+                || pathEnvironment.isEmpty()) {
             return null;
         }
 
@@ -369,7 +406,8 @@ public class Main {
         for (String directory : directories) {
             File executable = new File(directory, command);
 
-            if (executable.isFile() && executable.canExecute()) {
+            if (executable.isFile()
+                    && executable.canExecute()) {
                 return executable.getPath();
             }
         }
@@ -487,7 +525,8 @@ public class Main {
             String stdoutFile,
             boolean appendStdout,
             String stderrFile,
-            boolean appendStderr
+            boolean appendStderr,
+            boolean runInBackground
     ) throws Exception {
 
         String programName = commandParts.get(0);
@@ -510,7 +549,7 @@ public class Main {
                 ProcessBuilder.Redirect.INHERIT
         );
 
-        // Standard output handling
+        // Handle standard output
         if (stdoutFile != null) {
             File outputFile = resolvePath(stdoutFile).toFile();
 
@@ -529,7 +568,7 @@ public class Main {
             );
         }
 
-        // Standard error handling
+        // Handle standard error
         if (stderrFile != null) {
             File errorFile = resolvePath(stderrFile).toFile();
 
@@ -549,6 +588,20 @@ public class Main {
         }
 
         Process process = processBuilder.start();
-        process.waitFor();
+
+        if (runInBackground) {
+            int jobNumber = nextJobNumber++;
+
+            System.out.println(
+                    "[" + jobNumber + "] " + process.pid()
+            );
+
+            /*
+             * Do not call waitFor().
+             * The shell immediately displays the next prompt.
+             */
+        } else {
+            process.waitFor();
+        }
     }
 }
