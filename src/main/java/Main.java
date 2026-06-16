@@ -9,6 +9,7 @@ import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 public class Main {
 
@@ -61,7 +62,9 @@ public class Main {
 
             List<String> actualCommandParts = new ArrayList<>();
 
-            // Detect and remove redirection operators
+            /*
+             * Detect and remove redirection operators.
+             */
             for (int i = 0; i < commandParts.size(); i++) {
                 String token = commandParts.get(i);
 
@@ -98,7 +101,9 @@ public class Main {
 
             commandParts = actualCommandParts;
 
-            // Detect background execution
+            /*
+             * A final & means background execution.
+             */
             boolean runInBackground = false;
 
             if (!commandParts.isEmpty()
@@ -115,8 +120,7 @@ public class Main {
             }
 
             /*
-             * Handle a pipeline before normal builtin/external
-             * command execution.
+             * Handle a two-command pipeline.
              */
             int pipeIndex = commandParts.indexOf("|");
 
@@ -135,7 +139,9 @@ public class Main {
 
             String command = commandParts.get(0);
 
-            // Builtins execute inside this Java process
+            /*
+             * Builtins execute inside this Java process.
+             */
             if (isBuiltin(command) && stderrFile != null) {
                 if (appendStderr) {
                     ensureFileExists(stderrFile);
@@ -200,14 +206,6 @@ public class Main {
         }
     }
 
-    /*
-     * Runs:
-     *
-     * command1 | command2
-     *
-     * The first command's stdout becomes the second command's
-     * stdin through an operating-system pipe.
-     */
     private static void runTwoCommandPipeline(
             List<String> commandParts,
             int pipeIndex,
@@ -263,12 +261,6 @@ public class Main {
         firstBuilder.directory(currentDirectory.toFile());
         secondBuilder.directory(currentDirectory.toFile());
 
-        /*
-         * First command reads from the shell terminal.
-         *
-         * Do not redirect its stdout. startPipeline() will
-         * connect it to the second command's stdin.
-         */
         firstBuilder.redirectInput(
                 ProcessBuilder.Redirect.INHERIT
         );
@@ -277,12 +269,6 @@ public class Main {
                 ProcessBuilder.Redirect.INHERIT
         );
 
-        /*
-         * Do not redirect the second command's stdin.
-         * startPipeline() connects it to the first command.
-         */
-
-        // Final pipeline output
         if (stdoutFile != null) {
             File outputFile = resolvePath(stdoutFile).toFile();
 
@@ -301,7 +287,6 @@ public class Main {
             );
         }
 
-        // Final command's stderr
         if (stderrFile != null) {
             File errorFile = resolvePath(stderrFile).toFile();
 
@@ -332,17 +317,21 @@ public class Main {
         Process secondProcess = processes.get(1);
 
         /*
-         * Wait for the final command.
-         *
-         * For tail -f | head -n 5, head exits after five
-         * lines. The upstream tail process must then be stopped.
+         * Wait for the last process in the pipeline.
          */
         secondProcess.waitFor();
 
+        /*
+         * For commands such as tail -f | head -n 5,
+         * terminate the first process after head exits.
+         */
         if (firstProcess.isAlive()) {
             firstProcess.destroy();
 
-            if (firstProcess.isAlive()) {
+            if (!firstProcess.waitFor(
+                    100,
+                    TimeUnit.MILLISECONDS
+            )) {
                 firstProcess.destroyForcibly();
             }
         }
@@ -361,7 +350,9 @@ public class Main {
         for (int i = 0; i < input.length(); i++) {
             char ch = input.charAt(i);
 
-            // Everything inside single quotes is literal
+            /*
+             * Everything inside single quotes is literal.
+             */
             if (insideSingleQuotes) {
                 if (ch == '\'') {
                     insideSingleQuotes = false;
@@ -373,7 +364,9 @@ public class Main {
                 continue;
             }
 
-            // Handle double quotes
+            /*
+             * Handle double quotes.
+             */
             if (insideDoubleQuotes) {
                 if (ch == '"') {
                     insideDoubleQuotes = false;
@@ -403,7 +396,9 @@ public class Main {
                 continue;
             }
 
-            // Outside quotes
+            /*
+             * Outside quotes.
+             */
             if (ch == '\'') {
                 insideSingleQuotes = true;
                 argumentStarted = true;
@@ -506,12 +501,16 @@ public class Main {
             String marker =
                     getJobMarker(job, currentJob, previousJob);
 
-            boolean running = job.process.isAlive();
+            /*
+             * Give recently completed processes a brief chance
+             * to finish before declaring them Running.
+             */
+            boolean finished = hasProcessFinished(job.process);
 
             String status;
             String displayedCommand;
 
-            if (running) {
+            if (!finished) {
                 status = "Running";
                 displayedCommand = job.command;
             } else {
@@ -544,6 +543,9 @@ public class Main {
                 appendStdout
         );
 
+        /*
+         * Completed jobs are displayed once and removed.
+         */
         jobs.removeAll(completedJobs);
     }
 
@@ -571,7 +573,7 @@ public class Main {
         List<Job> completedJobs = new ArrayList<>();
 
         for (Job job : jobsToCheck) {
-            if (!job.process.isAlive()) {
+            if (hasProcessFinished(job.process)) {
                 String marker =
                         getJobMarker(
                                 job,
@@ -599,6 +601,26 @@ public class Main {
         jobs.removeAll(completedJobs);
     }
 
+    /*
+     * Fixes timing races where a process has just received EOF
+     * but is still reported as alive for a few milliseconds.
+     */
+    private static boolean hasProcessFinished(Process process) {
+        if (!process.isAlive()) {
+            return true;
+        }
+
+        try {
+            return process.waitFor(
+                    100,
+                    TimeUnit.MILLISECONDS
+            );
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
     private static String getJobMarker(
             Job job,
             Job currentJob,
@@ -615,6 +637,9 @@ public class Main {
         return " ";
     }
 
+    /*
+     * Returns the smallest positive unused job number.
+     */
     private static int getSmallestAvailableJobNumber() {
         int candidate = 1;
 
@@ -902,7 +927,9 @@ public class Main {
                 ProcessBuilder.Redirect.INHERIT
         );
 
-        // Standard output
+        /*
+         * Standard output handling.
+         */
         if (stdoutFile != null) {
             File outputFile =
                     resolvePath(stdoutFile).toFile();
@@ -926,7 +953,9 @@ public class Main {
             );
         }
 
-        // Standard error
+        /*
+         * Standard error handling.
+         */
         if (stderrFile != null) {
             File errorFile =
                     resolvePath(stderrFile).toFile();
