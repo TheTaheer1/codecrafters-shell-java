@@ -34,10 +34,6 @@ public class Main {
                 new BufferedReader(new InputStreamReader(System.in));
 
         while (true) {
-            /*
-             * Before showing a new prompt, display and remove
-             * any background jobs that have completed.
-             */
             reapCompletedJobsBeforePrompt();
 
             System.out.print("$ ");
@@ -65,9 +61,7 @@ public class Main {
 
             List<String> actualCommandParts = new ArrayList<>();
 
-            /*
-             * Find and remove redirection operators.
-             */
+            // Detect and remove redirection operators
             for (int i = 0; i < commandParts.size(); i++) {
                 String token = commandParts.get(i);
 
@@ -104,9 +98,7 @@ public class Main {
 
             commandParts = actualCommandParts;
 
-            /*
-             * A final & means background execution.
-             */
+            // Detect background execution
             boolean runInBackground = false;
 
             if (!commandParts.isEmpty()
@@ -122,12 +114,28 @@ public class Main {
                 continue;
             }
 
+            /*
+             * Handle a pipeline before normal builtin/external
+             * command execution.
+             */
+            int pipeIndex = commandParts.indexOf("|");
+
+            if (pipeIndex >= 0) {
+                runTwoCommandPipeline(
+                        commandParts,
+                        pipeIndex,
+                        stdoutFile,
+                        appendStdout,
+                        stderrFile,
+                        appendStderr
+                );
+
+                continue;
+            }
+
             String command = commandParts.get(0);
 
-            /*
-             * Builtins run inside the Java process, so handle
-             * stderr redirection manually.
-             */
+            // Builtins execute inside this Java process
             if (isBuiltin(command) && stderrFile != null) {
                 if (appendStderr) {
                     ensureFileExists(stderrFile);
@@ -192,6 +200,156 @@ public class Main {
         }
     }
 
+    /*
+     * Runs:
+     *
+     * command1 | command2
+     *
+     * The first command's stdout becomes the second command's
+     * stdin through an operating-system pipe.
+     */
+    private static void runTwoCommandPipeline(
+            List<String> commandParts,
+            int pipeIndex,
+            String stdoutFile,
+            boolean appendStdout,
+            String stderrFile,
+            boolean appendStderr
+    ) throws Exception {
+
+        if (pipeIndex == 0
+                || pipeIndex == commandParts.size() - 1) {
+            return;
+        }
+
+        List<String> firstCommand = new ArrayList<>(
+                commandParts.subList(0, pipeIndex)
+        );
+
+        List<String> secondCommand = new ArrayList<>(
+                commandParts.subList(
+                        pipeIndex + 1,
+                        commandParts.size()
+                )
+        );
+
+        String firstProgram = firstCommand.get(0);
+        String secondProgram = secondCommand.get(0);
+
+        if (findExecutable(firstProgram) == null) {
+            writeError(
+                    firstProgram + ": command not found",
+                    stderrFile,
+                    appendStderr
+            );
+            return;
+        }
+
+        if (findExecutable(secondProgram) == null) {
+            writeError(
+                    secondProgram + ": command not found",
+                    stderrFile,
+                    appendStderr
+            );
+            return;
+        }
+
+        ProcessBuilder firstBuilder =
+                new ProcessBuilder(firstCommand);
+
+        ProcessBuilder secondBuilder =
+                new ProcessBuilder(secondCommand);
+
+        firstBuilder.directory(currentDirectory.toFile());
+        secondBuilder.directory(currentDirectory.toFile());
+
+        /*
+         * First command reads from the shell terminal.
+         *
+         * Do not redirect its stdout. startPipeline() will
+         * connect it to the second command's stdin.
+         */
+        firstBuilder.redirectInput(
+                ProcessBuilder.Redirect.INHERIT
+        );
+
+        firstBuilder.redirectError(
+                ProcessBuilder.Redirect.INHERIT
+        );
+
+        /*
+         * Do not redirect the second command's stdin.
+         * startPipeline() connects it to the first command.
+         */
+
+        // Final pipeline output
+        if (stdoutFile != null) {
+            File outputFile = resolvePath(stdoutFile).toFile();
+
+            if (appendStdout) {
+                secondBuilder.redirectOutput(
+                        ProcessBuilder.Redirect.appendTo(outputFile)
+                );
+            } else {
+                secondBuilder.redirectOutput(
+                        ProcessBuilder.Redirect.to(outputFile)
+                );
+            }
+        } else {
+            secondBuilder.redirectOutput(
+                    ProcessBuilder.Redirect.INHERIT
+            );
+        }
+
+        // Final command's stderr
+        if (stderrFile != null) {
+            File errorFile = resolvePath(stderrFile).toFile();
+
+            if (appendStderr) {
+                secondBuilder.redirectError(
+                        ProcessBuilder.Redirect.appendTo(errorFile)
+                );
+            } else {
+                secondBuilder.redirectError(
+                        ProcessBuilder.Redirect.to(errorFile)
+                );
+            }
+        } else {
+            secondBuilder.redirectError(
+                    ProcessBuilder.Redirect.INHERIT
+            );
+        }
+
+        List<ProcessBuilder> builders = List.of(
+                firstBuilder,
+                secondBuilder
+        );
+
+        List<Process> processes =
+                ProcessBuilder.startPipeline(builders);
+
+        Process firstProcess = processes.get(0);
+        Process secondProcess = processes.get(1);
+
+        /*
+         * Wait for the final command.
+         *
+         * For tail -f | head -n 5, head exits after five
+         * lines. The upstream tail process must then be stopped.
+         */
+        secondProcess.waitFor();
+
+        if (firstProcess.isAlive()) {
+            firstProcess.destroy();
+
+            if (firstProcess.isAlive()) {
+                firstProcess.destroyForcibly();
+            }
+        }
+
+        firstProcess.waitFor();
+    }
+
     private static List<String> parseCommandLine(String input) {
         List<String> arguments = new ArrayList<>();
         StringBuilder currentArgument = new StringBuilder();
@@ -203,9 +361,7 @@ public class Main {
         for (int i = 0; i < input.length(); i++) {
             char ch = input.charAt(i);
 
-            /*
-             * Inside single quotes, everything is literal.
-             */
+            // Everything inside single quotes is literal
             if (insideSingleQuotes) {
                 if (ch == '\'') {
                     insideSingleQuotes = false;
@@ -217,9 +373,7 @@ public class Main {
                 continue;
             }
 
-            /*
-             * Handle double quotes.
-             */
+            // Handle double quotes
             if (insideDoubleQuotes) {
                 if (ch == '"') {
                     insideDoubleQuotes = false;
@@ -249,9 +403,7 @@ public class Main {
                 continue;
             }
 
-            /*
-             * Outside quotes.
-             */
+            // Outside quotes
             if (ch == '\'') {
                 insideSingleQuotes = true;
                 argumentStarted = true;
@@ -305,7 +457,11 @@ public class Main {
             );
         }
 
-        writeOutput(output, stdoutFile, appendStdout);
+        writeOutput(
+                output,
+                stdoutFile,
+                appendStdout
+        );
     }
 
     private static void handleJobs(
@@ -331,10 +487,6 @@ public class Main {
                 ? jobs.get(jobs.size() - 2)
                 : null;
 
-        /*
-         * Display jobs in numerical order, even when a recycled
-         * number was assigned to a newly started job.
-         */
         List<Job> jobsToDisplay = new ArrayList<>(jobs);
 
         jobsToDisplay.sort(
@@ -392,10 +544,6 @@ public class Main {
                 appendStdout
         );
 
-        /*
-         * Completed jobs are displayed once, then removed.
-         * Their job numbers can now be reused.
-         */
         jobs.removeAll(completedJobs);
     }
 
@@ -448,10 +596,6 @@ public class Main {
             }
         }
 
-        /*
-         * Removing completed jobs makes their job numbers
-         * available for reuse.
-         */
         jobs.removeAll(completedJobs);
     }
 
@@ -471,28 +615,20 @@ public class Main {
         return " ";
     }
 
-    /*
-     * Find the smallest positive integer that is not currently
-     * used by a job.
-     *
-     * Example:
-     * Existing jobs: 1 and 3
-     * Returned number: 2
-     */
     private static int getSmallestAvailableJobNumber() {
         int candidate = 1;
 
         while (true) {
-            boolean alreadyUsed = false;
+            boolean used = false;
 
             for (Job job : jobs) {
                 if (job.jobNumber == candidate) {
-                    alreadyUsed = true;
+                    used = true;
                     break;
                 }
             }
 
-            if (!alreadyUsed) {
+            if (!used) {
                 return candidate;
             }
 
@@ -766,9 +902,7 @@ public class Main {
                 ProcessBuilder.Redirect.INHERIT
         );
 
-        /*
-         * Standard output handling.
-         */
+        // Standard output
         if (stdoutFile != null) {
             File outputFile =
                     resolvePath(stdoutFile).toFile();
@@ -792,9 +926,7 @@ public class Main {
             );
         }
 
-        /*
-         * Standard error handling.
-         */
+        // Standard error
         if (stderrFile != null) {
             File errorFile =
                     resolvePath(stderrFile).toFile();
@@ -821,9 +953,6 @@ public class Main {
         Process process = processBuilder.start();
 
         if (runInBackground) {
-            /*
-             * Recycle the smallest currently unused job number.
-             */
             int jobNumber =
                     getSmallestAvailableJobNumber();
 
