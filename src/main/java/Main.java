@@ -63,6 +63,9 @@ public class Main {
 
             List<String> actualCommandParts = new ArrayList<>();
 
+            /*
+             * Detect and remove output-redirection tokens.
+             */
             for (int i = 0; i < commandParts.size(); i++) {
                 String token = commandParts.get(i);
 
@@ -71,6 +74,7 @@ public class Main {
                         stdoutFile = commandParts.get(++i);
                         appendStdout = false;
                     }
+
                 } else if (token.equals(">>")
                         || token.equals("1>>")) {
 
@@ -78,16 +82,19 @@ public class Main {
                         stdoutFile = commandParts.get(++i);
                         appendStdout = true;
                     }
+
                 } else if (token.equals("2>")) {
                     if (i + 1 < commandParts.size()) {
                         stderrFile = commandParts.get(++i);
                         appendStderr = false;
                     }
+
                 } else if (token.equals("2>>")) {
                     if (i + 1 < commandParts.size()) {
                         stderrFile = commandParts.get(++i);
                         appendStderr = true;
                     }
+
                 } else {
                     actualCommandParts.add(token);
                 }
@@ -95,6 +102,9 @@ public class Main {
 
             commandParts = actualCommandParts;
 
+            /*
+             * A final & means background execution.
+             */
             boolean runInBackground = false;
 
             if (!commandParts.isEmpty()
@@ -110,12 +120,12 @@ public class Main {
                 continue;
             }
 
-            int pipeIndex = commandParts.indexOf("|");
-
-            if (pipeIndex >= 0) {
-                runTwoCommandPipeline(
+            /*
+             * Run any pipeline, including three or more stages.
+             */
+            if (commandParts.contains("|")) {
+                runPipeline(
                         commandParts,
-                        pipeIndex,
                         stdoutFile,
                         appendStdout,
                         stderrFile,
@@ -127,6 +137,10 @@ public class Main {
 
             String command = commandParts.get(0);
 
+            /*
+             * Builtins run in the Java shell process, so stderr
+             * redirection must be handled manually.
+             */
             if (isBuiltin(command) && stderrFile != null) {
                 if (appendStderr) {
                     ensureFileExists(stderrFile);
@@ -137,9 +151,8 @@ public class Main {
 
             if (command.equals("exit")) {
                 break;
-            }
 
-            if (command.equals("echo")) {
+            } else if (command.equals("echo")) {
                 handleEcho(
                         commandParts,
                         stdoutFile,
@@ -164,8 +177,8 @@ public class Main {
 
             } else if (command.equals("type")) {
                 if (commandParts.size() >= 2) {
-                    handleType(
-                            commandParts.get(1),
+                    writeOutput(
+                            getTypeResult(commandParts.get(1)),
                             stdoutFile,
                             appendStdout
                     );
@@ -191,525 +204,483 @@ public class Main {
         }
     }
 
-    private static void runTwoCommandPipeline(
-            List<String> commandParts,
-            int pipeIndex,
+    /*
+     * Handles pipelines of any length.
+     *
+     * Examples:
+     * cat file | head -n 3 | wc
+     * ls | tail | head | grep file
+     * echo hello | wc
+     * ls | type exit
+     */
+    private static void runPipeline(
+            List<String> tokens,
             String stdoutFile,
             boolean appendStdout,
             String stderrFile,
             boolean appendStderr
     ) throws Exception {
 
-        if (pipeIndex == 0
-                || pipeIndex == commandParts.size() - 1) {
+        List<List<String>> stages = splitPipeline(tokens);
+
+        if (stages == null || stages.size() < 2) {
             return;
         }
 
-        List<String> firstCommand = new ArrayList<>(
-                commandParts.subList(0, pipeIndex)
+        /*
+         * Find the last builtin in the pipeline.
+         *
+         * Builtins such as echo and type do not consume stdin.
+         * Therefore, the last builtin determines the data sent
+         * to any remaining external stages.
+         */
+        int lastBuiltinIndex = -1;
+
+        for (int i = 0; i < stages.size(); i++) {
+            List<String> stage = stages.get(i);
+
+            if (!stage.isEmpty() && isBuiltin(stage.get(0))) {
+                lastBuiltinIndex = i;
+            }
+        }
+
+        /*
+         * No builtins: run all external stages as one real
+         * operating-system pipeline.
+         */
+        if (lastBuiltinIndex == -1) {
+            runExternalPipeline(
+                    stages,
+                    stdoutFile,
+                    appendStdout,
+                    stderrFile,
+                    appendStderr
+            );
+
+            return;
+        }
+
+        /*
+         * Execute the last builtin. Earlier pipeline stages are
+         * ignored because this builtin does not consume stdin.
+         *
+         * This makes:
+         * ls | type exit
+         *
+         * print only:
+         * exit is a shell builtin
+         */
+        String builtinOutput =
+                executeBuiltinForPipeline(
+                        stages.get(lastBuiltinIndex),
+                        stderrFile,
+                        appendStderr
+                );
+
+        /*
+         * If the builtin is the final stage, print its output.
+         */
+        if (lastBuiltinIndex == stages.size() - 1) {
+            writeExactOutput(
+                    builtinOutput,
+                    stdoutFile,
+                    appendStdout
+            );
+
+            return;
+        }
+
+        /*
+         * All stages after the last builtin must be external.
+         * Send the builtin output into the first remaining
+         * process, then connect all remaining stages together.
+         */
+        List<List<String>> remainingStages =
+                new ArrayList<>();
+
+        for (int i = lastBuiltinIndex + 1;
+             i < stages.size();
+             i++) {
+
+            remainingStages.add(stages.get(i));
+        }
+
+        runExternalPipelineWithInput(
+                remainingStages,
+                builtinOutput.getBytes(StandardCharsets.UTF_8),
+                stdoutFile,
+                appendStdout,
+                stderrFile,
+                appendStderr
         );
-
-        List<String> secondCommand = new ArrayList<>(
-                commandParts.subList(
-                        pipeIndex + 1,
-                        commandParts.size()
-                )
-        );
-
-        String firstProgram = firstCommand.get(0);
-        String secondProgram = secondCommand.get(0);
-
-        boolean firstIsBuiltin = isBuiltin(firstProgram);
-        boolean secondIsBuiltin = isBuiltin(secondProgram);
-
-        if (!firstIsBuiltin
-                && findExecutable(firstProgram) == null) {
-
-            writeError(
-                    firstProgram + ": command not found",
-                    stderrFile,
-                    appendStderr
-            );
-            return;
-        }
-
-        if (!secondIsBuiltin
-                && findExecutable(secondProgram) == null) {
-
-            writeError(
-                    secondProgram + ": command not found",
-                    stderrFile,
-                    appendStderr
-            );
-            return;
-        }
-
-        if (!firstIsBuiltin && !secondIsBuiltin) {
-            runExternalToExternalPipeline(
-                    firstCommand,
-                    secondCommand,
-                    stdoutFile,
-                    appendStdout,
-                    stderrFile,
-                    appendStderr
-            );
-
-        } else if (firstIsBuiltin && !secondIsBuiltin) {
-            runBuiltinToExternalPipeline(
-                    firstCommand,
-                    secondCommand,
-                    stdoutFile,
-                    appendStdout,
-                    stderrFile,
-                    appendStderr
-            );
-
-        } else if (!firstIsBuiltin) {
-            runExternalToBuiltinPipeline(
-                    firstCommand,
-                    secondCommand,
-                    stdoutFile,
-                    appendStdout,
-                    stderrFile,
-                    appendStderr
-            );
-
-        } else {
-            runBuiltinToBuiltinPipeline(
-                    firstCommand,
-                    secondCommand,
-                    stdoutFile,
-                    appendStdout,
-                    stderrFile,
-                    appendStderr
-            );
-        }
     }
 
-    private static void runExternalToExternalPipeline(
-            List<String> firstCommand,
-            List<String> secondCommand,
+    /*
+     * Splits:
+     *
+     * cat file | head -n 3 | wc
+     *
+     * into:
+     *
+     * [cat, file]
+     * [head, -n, 3]
+     * [wc]
+     */
+    private static List<List<String>> splitPipeline(
+            List<String> tokens
+    ) {
+        List<List<String>> stages = new ArrayList<>();
+        List<String> currentStage = new ArrayList<>();
+
+        for (String token : tokens) {
+            if (token.equals("|")) {
+                if (currentStage.isEmpty()) {
+                    return null;
+                }
+
+                stages.add(currentStage);
+                currentStage = new ArrayList<>();
+            } else {
+                currentStage.add(token);
+            }
+        }
+
+        if (currentStage.isEmpty()) {
+            return null;
+        }
+
+        stages.add(currentStage);
+
+        return stages;
+    }
+
+    /*
+     * Runs a pipeline containing only external programs.
+     *
+     * ProcessBuilder.startPipeline() connects:
+     *
+     * process 1 stdout -> process 2 stdin
+     * process 2 stdout -> process 3 stdin
+     * ...
+     */
+    private static void runExternalPipeline(
+            List<List<String>> stages,
             String stdoutFile,
             boolean appendStdout,
             String stderrFile,
             boolean appendStderr
     ) throws Exception {
 
-        ProcessBuilder firstBuilder =
-                new ProcessBuilder(firstCommand);
+        List<ProcessBuilder> builders = new ArrayList<>();
 
-        ProcessBuilder secondBuilder =
-                new ProcessBuilder(secondCommand);
+        for (List<String> stage : stages) {
+            if (stage.isEmpty()) {
+                return;
+            }
 
-        firstBuilder.directory(currentDirectory.toFile());
-        secondBuilder.directory(currentDirectory.toFile());
+            String programName = stage.get(0);
 
-        firstBuilder.redirectInput(
+            if (findExecutable(programName) == null) {
+                writeError(
+                        programName + ": command not found",
+                        stderrFile,
+                        appendStderr
+                );
+
+                return;
+            }
+
+            ProcessBuilder builder =
+                    new ProcessBuilder(stage);
+
+            builder.directory(currentDirectory.toFile());
+
+            /*
+             * Each pipeline process keeps its errors connected
+             * to the terminal.
+             */
+            builder.redirectError(
+                    ProcessBuilder.Redirect.INHERIT
+            );
+
+            builders.add(builder);
+        }
+
+        /*
+         * The first process reads from the shell's stdin.
+         */
+        builders.get(0).redirectInput(
                 ProcessBuilder.Redirect.INHERIT
         );
 
-        firstBuilder.redirectError(
-                ProcessBuilder.Redirect.INHERIT
-        );
-
-        configureProcessOutput(
-                secondBuilder,
+        /*
+         * The final process writes to the terminal or a
+         * redirected file.
+         */
+        configureFinalPipelineOutput(
+                builders.get(builders.size() - 1),
                 stdoutFile,
-                appendStdout
-        );
-
-        configureProcessError(
-                secondBuilder,
+                appendStdout,
                 stderrFile,
                 appendStderr
         );
 
         List<Process> processes =
-                ProcessBuilder.startPipeline(
-                        List.of(firstBuilder, secondBuilder)
-                );
+                ProcessBuilder.startPipeline(builders);
 
-        Process firstProcess = processes.get(0);
-        Process secondProcess = processes.get(1);
+        Process lastProcess =
+                processes.get(processes.size() - 1);
 
-        secondProcess.waitFor();
+        /*
+         * Wait until the final pipeline process exits.
+         */
+        lastProcess.waitFor();
 
-        if (firstProcess.isAlive()) {
-            firstProcess.destroy();
-
-            if (!firstProcess.waitFor(
-                    100,
-                    TimeUnit.MILLISECONDS
-            )) {
-                firstProcess.destroyForcibly();
-            }
+        /*
+         * Stop any upstream process that is still alive.
+         *
+         * This is needed for:
+         * tail -f file | head -n 5
+         *
+         * head exits after five lines, but tail -f otherwise
+         * keeps running forever.
+         */
+        for (int i = 0; i < processes.size() - 1; i++) {
+            stopProcess(processes.get(i));
         }
-
-        firstProcess.waitFor();
     }
 
-    private static void runBuiltinToExternalPipeline(
-            List<String> firstCommand,
-            List<String> secondCommand,
+    /*
+     * Runs one or more external stages using supplied bytes as
+     * stdin. Used when a builtin is before external commands.
+     *
+     * Example:
+     * echo apple-orange | wc | cat
+     */
+    private static void runExternalPipelineWithInput(
+            List<List<String>> stages,
+            byte[] input,
             String stdoutFile,
             boolean appendStdout,
             String stderrFile,
             boolean appendStderr
     ) throws Exception {
 
-        ProcessBuilder secondBuilder =
-                new ProcessBuilder(secondCommand);
+        if (stages.isEmpty()) {
+            writeExactOutput(
+                    new String(input, StandardCharsets.UTF_8),
+                    stdoutFile,
+                    appendStdout
+            );
 
-        secondBuilder.directory(currentDirectory.toFile());
+            return;
+        }
 
-        configureProcessOutput(
-                secondBuilder,
+        List<ProcessBuilder> builders = new ArrayList<>();
+
+        for (List<String> stage : stages) {
+            if (stage.isEmpty()) {
+                return;
+            }
+
+            String programName = stage.get(0);
+
+            if (findExecutable(programName) == null) {
+                writeError(
+                        programName + ": command not found",
+                        stderrFile,
+                        appendStderr
+                );
+
+                return;
+            }
+
+            ProcessBuilder builder =
+                    new ProcessBuilder(stage);
+
+            builder.directory(currentDirectory.toFile());
+
+            builder.redirectError(
+                    ProcessBuilder.Redirect.INHERIT
+            );
+
+            builders.add(builder);
+        }
+
+        configureFinalPipelineOutput(
+                builders.get(builders.size() - 1),
                 stdoutFile,
-                appendStdout
-        );
-
-        configureProcessError(
-                secondBuilder,
+                appendStdout,
                 stderrFile,
                 appendStderr
         );
 
-        Process secondProcess = secondBuilder.start();
+        /*
+         * A single external process does not require
+         * startPipeline().
+         */
+        if (builders.size() == 1) {
+            Process process = builders.get(0).start();
 
-        String builtinOutput =
-                getBuiltinPipelineOutput(firstCommand);
+            writeToProcessInput(process, input);
 
-        try (OutputStream processInput =
-                     secondProcess.getOutputStream()) {
+            process.waitFor();
 
-            if (builtinOutput != null) {
-                processInput.write(
-                        (
-                                builtinOutput
-                                        + System.lineSeparator()
-                        ).getBytes(StandardCharsets.UTF_8)
-                );
-
-                processInput.flush();
-            }
+            return;
         }
 
-        secondProcess.waitFor();
-    }
+        List<Process> processes =
+                ProcessBuilder.startPipeline(builders);
 
-    private static void runExternalToBuiltinPipeline(
-            List<String> firstCommand,
-            List<String> secondCommand,
-            String stdoutFile,
-            boolean appendStdout,
-            String stderrFile,
-            boolean appendStderr
-    ) throws Exception {
-
-        ProcessBuilder firstBuilder =
-                new ProcessBuilder(firstCommand);
-
-        firstBuilder.directory(currentDirectory.toFile());
-
-        firstBuilder.redirectInput(
-                ProcessBuilder.Redirect.INHERIT
+        /*
+         * Write the builtin output to the stdin of the first
+         * external process.
+         */
+        writeToProcessInput(
+                processes.get(0),
+                input
         );
 
-        firstBuilder.redirectError(
-                ProcessBuilder.Redirect.INHERIT
-        );
+        Process lastProcess =
+                processes.get(processes.size() - 1);
 
-        Process firstProcess = firstBuilder.start();
+        lastProcess.waitFor();
 
-        /*
-         * The builtin does not consume stdin, so discard the
-         * first command's output instead of printing it.
-         */
-        Thread drainThread = new Thread(() -> {
-            try {
-                firstProcess
-                        .getInputStream()
-                        .transferTo(OutputStream.nullOutputStream());
-            } catch (IOException ignored) {
-                // The process may be destroyed after the builtin finishes.
-            }
-        });
-
-        drainThread.setDaemon(true);
-        drainThread.start();
-
-        if (stderrFile != null) {
-            if (appendStderr) {
-                ensureFileExists(stderrFile);
-            } else {
-                truncateFile(stderrFile);
-            }
-        }
-
-        String builtinOutput =
-                getBuiltinPipelineOutput(secondCommand);
-
-        if (builtinOutput != null) {
-            writeOutput(
-                    builtinOutput,
-                    stdoutFile,
-                    appendStdout
-            );
-        } else if (stdoutFile != null) {
-            if (appendStdout) {
-                ensureFileExists(stdoutFile);
-            } else {
-                truncateFile(stdoutFile);
-            }
-        }
-
-        /*
-         * Commands such as ls normally finish quickly.
-         * A long-running upstream command must be stopped because
-         * the builtin has already completed.
-         */
-        if (!firstProcess.waitFor(
-                100,
-                TimeUnit.MILLISECONDS
-        )) {
-            firstProcess.destroy();
-
-            if (!firstProcess.waitFor(
-                    100,
-                    TimeUnit.MILLISECONDS
-            )) {
-                firstProcess.destroyForcibly();
-            }
-        }
-
-        drainThread.join(200);
-    }
-
-    private static void runBuiltinToBuiltinPipeline(
-            List<String> firstCommand,
-            List<String> secondCommand,
-            String stdoutFile,
-            boolean appendStdout,
-            String stderrFile,
-            boolean appendStderr
-    ) throws IOException {
-
-        /*
-         * Run the first builtin logically, but its output is
-         * connected to the second builtin's stdin. The builtins
-         * used in this challenge do not read stdin, so only the
-         * second builtin's output is displayed.
-         */
-        getBuiltinPipelineOutput(firstCommand);
-
-        if (stderrFile != null) {
-            if (appendStderr) {
-                ensureFileExists(stderrFile);
-            } else {
-                truncateFile(stderrFile);
-            }
-        }
-
-        String builtinOutput =
-                getBuiltinPipelineOutput(secondCommand);
-
-        if (builtinOutput != null) {
-            writeOutput(
-                    builtinOutput,
-                    stdoutFile,
-                    appendStdout
-            );
-        } else if (stdoutFile != null) {
-            if (appendStdout) {
-                ensureFileExists(stdoutFile);
-            } else {
-                truncateFile(stdoutFile);
-            }
+        for (int i = 0; i < processes.size() - 1; i++) {
+            stopProcess(processes.get(i));
         }
     }
 
-    private static String getBuiltinPipelineOutput(
-            List<String> commandParts
-    ) {
-
-        if (commandParts.isEmpty()) {
-            return null;
-        }
-
-        String command = commandParts.get(0);
-
-        if (command.equals("echo")) {
-            if (commandParts.size() == 1) {
-                return "";
-            }
-
-            return String.join(
-                    " ",
-                    commandParts.subList(
-                            1,
-                            commandParts.size()
-                    )
-            );
-        }
-
-        if (command.equals("pwd")) {
-            return currentDirectory.toString();
-        }
-
-        if (command.equals("type")) {
-            if (commandParts.size() < 2) {
-                return null;
-            }
-
-            String target = commandParts.get(1);
-
-            if (isBuiltin(target)) {
-                return target + " is a shell builtin";
-            }
-
-            String executablePath =
-                    findExecutable(target);
-
-            if (executablePath != null) {
-                return target + " is " + executablePath;
-            }
-
-            return target + ": not found";
-        }
-
-        if (command.equals("jobs")) {
-            return buildJobsOutputForPipeline();
-        }
-
-        /*
-         * exit and cd produce no pipeline output here.
-         */
-        return null;
-    }
-
-    private static String buildJobsOutputForPipeline() {
-        if (jobs.isEmpty()) {
-            return null;
-        }
-
-        Job currentJob =
-                jobs.get(jobs.size() - 1);
-
-        Job previousJob = jobs.size() >= 2
-                ? jobs.get(jobs.size() - 2)
-                : null;
-
-        List<Job> jobsToDisplay =
-                new ArrayList<>(jobs);
-
-        jobsToDisplay.sort(
-                (first, second) ->
-                        Integer.compare(
-                                first.jobNumber,
-                                second.jobNumber
-                        )
-        );
-
-        StringBuilder output = new StringBuilder();
-
-        for (int i = 0; i < jobsToDisplay.size(); i++) {
-            Job job = jobsToDisplay.get(i);
-
-            String marker =
-                    getJobMarker(
-                            job,
-                            currentJob,
-                            previousJob
-                    );
-
-            boolean finished =
-                    hasProcessFinished(job.process);
-
-            String status =
-                    finished ? "Done" : "Running";
-
-            String displayedCommand = finished
-                    ? removeTrailingAmpersand(job.command)
-                    : job.command;
-
-            output.append(
-                    String.format(
-                            "[%d]%s  %-24s%s",
-                            job.jobNumber,
-                            marker,
-                            status,
-                            displayedCommand
-                    )
-            );
-
-            if (i < jobsToDisplay.size() - 1) {
-                output.append(System.lineSeparator());
-            }
-        }
-
-        return output.toString();
-    }
-
-    private static void configureProcessOutput(
+    private static void configureFinalPipelineOutput(
             ProcessBuilder builder,
             String stdoutFile,
-            boolean appendStdout
+            boolean appendStdout,
+            String stderrFile,
+            boolean appendStderr
     ) {
-
         if (stdoutFile == null) {
             builder.redirectOutput(
                     ProcessBuilder.Redirect.INHERIT
             );
-            return;
-        }
-
-        File outputFile =
-                resolvePath(stdoutFile).toFile();
-
-        if (appendStdout) {
-            builder.redirectOutput(
-                    ProcessBuilder.Redirect.appendTo(
-                            outputFile
-                    )
-            );
         } else {
-            builder.redirectOutput(
-                    ProcessBuilder.Redirect.to(
-                            outputFile
-                    )
-            );
-        }
-    }
+            File file = resolvePath(stdoutFile).toFile();
 
-    private static void configureProcessError(
-            ProcessBuilder builder,
-            String stderrFile,
-            boolean appendStderr
-    ) {
+            if (appendStdout) {
+                builder.redirectOutput(
+                        ProcessBuilder.Redirect.appendTo(file)
+                );
+            } else {
+                builder.redirectOutput(
+                        ProcessBuilder.Redirect.to(file)
+                );
+            }
+        }
 
         if (stderrFile == null) {
             builder.redirectError(
                     ProcessBuilder.Redirect.INHERIT
             );
-            return;
-        }
-
-        File errorFile =
-                resolvePath(stderrFile).toFile();
-
-        if (appendStderr) {
-            builder.redirectError(
-                    ProcessBuilder.Redirect.appendTo(
-                            errorFile
-                    )
-            );
         } else {
-            builder.redirectError(
-                    ProcessBuilder.Redirect.to(
-                            errorFile
-                    )
-            );
+            File file = resolvePath(stderrFile).toFile();
+
+            if (appendStderr) {
+                builder.redirectError(
+                        ProcessBuilder.Redirect.appendTo(file)
+                );
+            } else {
+                builder.redirectError(
+                        ProcessBuilder.Redirect.to(file)
+                );
+            }
         }
+    }
+
+    private static void writeToProcessInput(
+            Process process,
+            byte[] input
+    ) {
+        try (OutputStream outputStream =
+                     process.getOutputStream()) {
+
+            outputStream.write(input);
+            outputStream.flush();
+
+        } catch (IOException ignored) {
+            /*
+             * Some commands close stdin before all bytes are
+             * written. That is safe for this shell.
+             */
+        }
+    }
+
+    private static String executeBuiltinForPipeline(
+            List<String> commandParts,
+            String stderrFile,
+            boolean appendStderr
+    ) throws IOException {
+
+        if (commandParts.isEmpty()) {
+            return "";
+        }
+
+        String command = commandParts.get(0);
+        String newline = System.lineSeparator();
+
+        if (command.equals("echo")) {
+            String output = "";
+
+            if (commandParts.size() > 1) {
+                output = String.join(
+                        " ",
+                        commandParts.subList(
+                                1,
+                                commandParts.size()
+                        )
+                );
+            }
+
+            return output + newline;
+        }
+
+        if (command.equals("pwd")) {
+            return currentDirectory + newline;
+        }
+
+        if (command.equals("type")) {
+            if (commandParts.size() < 2) {
+                return "";
+            }
+
+            return getTypeResult(commandParts.get(1))
+                    + newline;
+        }
+
+        if (command.equals("jobs")) {
+            String output = buildJobsOutput();
+
+            if (output.isEmpty()) {
+                return "";
+            }
+
+            return output + newline;
+        }
+
+        if (command.equals("cd")) {
+            if (commandParts.size() >= 2) {
+                changeDirectory(
+                        commandParts.get(1),
+                        stderrFile,
+                        appendStderr
+                );
+            }
+
+            return "";
+        }
+
+        /*
+         * exit inside a pipeline does not stop the main shell.
+         */
+        return "";
     }
 
     private static List<String> parseCommandLine(String input) {
@@ -723,6 +694,9 @@ public class Main {
         for (int i = 0; i < input.length(); i++) {
             char ch = input.charAt(i);
 
+            /*
+             * Everything inside single quotes is literal.
+             */
             if (insideSingleQuotes) {
                 if (ch == '\'') {
                     insideSingleQuotes = false;
@@ -734,6 +708,10 @@ public class Main {
                 continue;
             }
 
+            /*
+             * Inside double quotes, backslash escapes only
+             * double quote and backslash for these stages.
+             */
             if (insideDoubleQuotes) {
                 if (ch == '"') {
                     insideDoubleQuotes = false;
@@ -763,6 +741,9 @@ public class Main {
                 continue;
             }
 
+            /*
+             * Outside quotes.
+             */
             if (ch == '\'') {
                 insideSingleQuotes = true;
                 argumentStarted = true;
@@ -773,9 +754,7 @@ public class Main {
 
             } else if (ch == '\\') {
                 if (i + 1 < input.length()) {
-                    currentArgument.append(
-                            input.charAt(i + 1)
-                    );
+                    currentArgument.append(input.charAt(i + 1));
                     i++;
                 } else {
                     currentArgument.append('\\');
@@ -785,10 +764,7 @@ public class Main {
 
             } else if (Character.isWhitespace(ch)) {
                 if (argumentStarted) {
-                    arguments.add(
-                            currentArgument.toString()
-                    );
-
+                    arguments.add(currentArgument.toString());
                     currentArgument.setLength(0);
                     argumentStarted = false;
                 }
@@ -836,7 +812,9 @@ public class Main {
             boolean appendStdout
     ) throws IOException {
 
-        if (jobs.isEmpty()) {
+        String output = buildJobsOutput();
+
+        if (output.isEmpty()) {
             if (stdoutFile != null) {
                 if (appendStdout) {
                     ensureFileExists(stdoutFile);
@@ -846,6 +824,18 @@ public class Main {
             }
 
             return;
+        }
+
+        writeOutput(
+                output,
+                stdoutFile,
+                appendStdout
+        );
+    }
+
+    private static String buildJobsOutput() {
+        if (jobs.isEmpty()) {
+            return "";
         }
 
         Job currentJob =
@@ -869,10 +859,7 @@ public class Main {
         StringBuilder output = new StringBuilder();
         List<Job> completedJobs = new ArrayList<>();
 
-        for (int i = 0;
-             i < jobsToDisplay.size();
-             i++) {
-
+        for (int i = 0; i < jobsToDisplay.size(); i++) {
             Job job = jobsToDisplay.get(i);
 
             String marker =
@@ -888,18 +875,18 @@ public class Main {
             String status;
             String displayedCommand;
 
-            if (!finished) {
-                status = "Running";
-                displayedCommand = job.command;
-            } else {
+            if (finished) {
                 status = "Done";
+
                 displayedCommand =
-                        removeTrailingAmpersand(
-                                job.command
-                        );
+                        removeTrailingAmpersand(job.command);
 
                 reapProcess(job.process);
                 completedJobs.add(job);
+
+            } else {
+                status = "Running";
+                displayedCommand = job.command;
             }
 
             output.append(
@@ -913,19 +900,13 @@ public class Main {
             );
 
             if (i < jobsToDisplay.size() - 1) {
-                output.append(
-                        System.lineSeparator()
-                );
+                output.append(System.lineSeparator());
             }
         }
 
-        writeOutput(
-                output.toString(),
-                stdoutFile,
-                appendStdout
-        );
-
         jobs.removeAll(completedJobs);
+
+        return output.toString();
     }
 
     private static void reapCompletedJobsBeforePrompt() {
@@ -964,17 +945,12 @@ public class Main {
 
                 reapProcess(job.process);
 
-                String displayedCommand =
-                        removeTrailingAmpersand(
-                                job.command
-                        );
-
                 System.out.printf(
                         "[%d]%s  %-24s%s%n",
                         job.jobNumber,
                         marker,
                         "Done",
-                        displayedCommand
+                        removeTrailingAmpersand(job.command)
                 );
 
                 completedJobs.add(job);
@@ -992,10 +968,15 @@ public class Main {
         }
 
         try {
+            /*
+             * Avoid a timing race when a FIFO closes and the
+             * process exits a few milliseconds later.
+             */
             return process.waitFor(
                     100,
                     TimeUnit.MILLISECONDS
             );
+
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
             return false;
@@ -1042,6 +1023,29 @@ public class Main {
     private static void reapProcess(Process process) {
         try {
             process.waitFor();
+
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static void stopProcess(Process process) {
+        if (!process.isAlive()) {
+            reapProcess(process);
+            return;
+        }
+
+        process.destroy();
+
+        try {
+            if (!process.waitFor(
+                    100,
+                    TimeUnit.MILLISECONDS
+            )) {
+                process.destroyForcibly();
+                process.waitFor();
+            }
+
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
         }
@@ -1073,6 +1077,7 @@ public class Main {
                         stderrFile,
                         appendStderr
                 );
+
                 return;
             }
 
@@ -1086,19 +1091,16 @@ public class Main {
                 newDirectory = requestedPath;
             } else {
                 newDirectory =
-                        currentDirectory.resolve(
-                                requestedPath
-                        );
+                        currentDirectory.resolve(requestedPath);
             }
         }
 
         newDirectory =
-                newDirectory
-                        .toAbsolutePath()
-                        .normalize();
+                newDirectory.toAbsolutePath().normalize();
 
         if (Files.isDirectory(newDirectory)) {
             currentDirectory = newDirectory;
+
         } else {
             writeError(
                     "cd: " + directory
@@ -1109,38 +1111,21 @@ public class Main {
         }
     }
 
-    private static void handleType(
-            String command,
-            String stdoutFile,
-            boolean appendStdout
-    ) throws IOException {
-
+    private static String getTypeResult(
+            String command
+    ) {
         if (isBuiltin(command)) {
-            writeOutput(
-                    command + " is a shell builtin",
-                    stdoutFile,
-                    appendStdout
-            );
-            return;
+            return command + " is a shell builtin";
         }
 
         String executablePath =
                 findExecutable(command);
 
         if (executablePath != null) {
-            writeOutput(
-                    command + " is "
-                            + executablePath,
-                    stdoutFile,
-                    appendStdout
-            );
-        } else {
-            writeOutput(
-                    command + ": not found",
-                    stdoutFile,
-                    appendStdout
-            );
+            return command + " is " + executablePath;
         }
+
+        return command + ": not found";
     }
 
     private static boolean isBuiltin(
@@ -1166,16 +1151,11 @@ public class Main {
         }
 
         String[] directories =
-                pathEnvironment.split(
-                        File.pathSeparator
-                );
+                pathEnvironment.split(File.pathSeparator);
 
         for (String directory : directories) {
             File executable =
-                    new File(
-                            directory,
-                            command
-                    );
+                    new File(directory, command);
 
             if (executable.isFile()
                     && executable.canExecute()) {
@@ -1204,11 +1184,8 @@ public class Main {
             String fileName
     ) throws IOException {
 
-        Path filePath =
-                resolvePath(fileName);
-
         Files.writeString(
-                filePath,
+                resolvePath(fileName),
                 "",
                 StandardCharsets.UTF_8,
                 StandardOpenOption.CREATE,
@@ -1221,8 +1198,7 @@ public class Main {
             String fileName
     ) throws IOException {
 
-        Path filePath =
-                resolvePath(fileName);
+        Path filePath = resolvePath(fileName);
 
         if (!Files.exists(filePath)) {
             Files.createFile(filePath);
@@ -1235,27 +1211,41 @@ public class Main {
             boolean appendStdout
     ) throws IOException {
 
+        writeExactOutput(
+                text + System.lineSeparator(),
+                stdoutFile,
+                appendStdout
+        );
+    }
+
+    private static void writeExactOutput(
+            String text,
+            String stdoutFile,
+            boolean appendStdout
+    ) throws IOException {
+
         if (stdoutFile == null) {
-            System.out.println(text);
+            System.out.print(text);
+            System.out.flush();
             return;
         }
 
-        Path filePath =
-                resolvePath(stdoutFile);
+        Path filePath = resolvePath(stdoutFile);
 
         if (appendStdout) {
             Files.writeString(
                     filePath,
-                    text + System.lineSeparator(),
+                    text,
                     StandardCharsets.UTF_8,
                     StandardOpenOption.CREATE,
                     StandardOpenOption.APPEND,
                     StandardOpenOption.WRITE
             );
+
         } else {
             Files.writeString(
                     filePath,
-                    text + System.lineSeparator(),
+                    text,
                     StandardCharsets.UTF_8,
                     StandardOpenOption.CREATE,
                     StandardOpenOption.TRUNCATE_EXISTING,
@@ -1275,22 +1265,24 @@ public class Main {
             return;
         }
 
-        Path filePath =
-                resolvePath(stderrFile);
+        Path filePath = resolvePath(stderrFile);
+        String output =
+                text + System.lineSeparator();
 
         if (appendStderr) {
             Files.writeString(
                     filePath,
-                    text + System.lineSeparator(),
+                    output,
                     StandardCharsets.UTF_8,
                     StandardOpenOption.CREATE,
                     StandardOpenOption.APPEND,
                     StandardOpenOption.WRITE
             );
+
         } else {
             Files.writeString(
                     filePath,
-                    text + System.lineSeparator(),
+                    output,
                     StandardCharsets.UTF_8,
                     StandardOpenOption.CREATE,
                     StandardOpenOption.TRUNCATE_EXISTING,
@@ -1309,16 +1301,15 @@ public class Main {
             String originalCommand
     ) throws Exception {
 
-        String programName =
-                commandParts.get(0);
+        String programName = commandParts.get(0);
 
         if (findExecutable(programName) == null) {
             writeError(
-                    programName
-                            + ": command not found",
+                    programName + ": command not found",
                     stderrFile,
                     appendStderr
             );
+
             return;
         }
 
@@ -1333,20 +1324,45 @@ public class Main {
                 ProcessBuilder.Redirect.INHERIT
         );
 
-        configureProcessOutput(
-                processBuilder,
-                stdoutFile,
-                appendStdout
-        );
+        if (stdoutFile == null) {
+            processBuilder.redirectOutput(
+                    ProcessBuilder.Redirect.INHERIT
+            );
 
-        configureProcessError(
-                processBuilder,
-                stderrFile,
-                appendStderr
-        );
+        } else {
+            File file = resolvePath(stdoutFile).toFile();
 
-        Process process =
-                processBuilder.start();
+            if (appendStdout) {
+                processBuilder.redirectOutput(
+                        ProcessBuilder.Redirect.appendTo(file)
+                );
+            } else {
+                processBuilder.redirectOutput(
+                        ProcessBuilder.Redirect.to(file)
+                );
+            }
+        }
+
+        if (stderrFile == null) {
+            processBuilder.redirectError(
+                    ProcessBuilder.Redirect.INHERIT
+            );
+
+        } else {
+            File file = resolvePath(stderrFile).toFile();
+
+            if (appendStderr) {
+                processBuilder.redirectError(
+                        ProcessBuilder.Redirect.appendTo(file)
+                );
+            } else {
+                processBuilder.redirectError(
+                        ProcessBuilder.Redirect.to(file)
+                );
+            }
+        }
+
+        Process process = processBuilder.start();
 
         if (runInBackground) {
             int jobNumber =
